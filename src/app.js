@@ -1,0 +1,428 @@
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { CITIES, INTENTS, REPORT_REASONS } from './config.js';
+import * as auth from './auth.js';
+import * as views from './views.js';
+import { ageOf, cleanJpeg, normalizePhone, yearsAgo } from './util.js';
+import { confirmPayment, createPayment } from './payments.js';
+
+const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
+const NOTICES = {
+  bienvenue: 'Bienvenue ! Ajoutez une photo et une présentation pour recevoir plus de réponses.',
+  enregistre: 'Profil enregistré.',
+  photo: 'Photo reçue. Elle sera visible après vérification.',
+  signale: 'Merci, votre signalement a été transmis. Cette personne est bloquée.',
+  bloque: 'Cette personne est bloquée.',
+  paye: 'Paiement confirmé. Premium est actif.',
+  supprime: 'Votre compte a été supprimé.',
+  limite: 'Vous avez utilisé tous vos j’aime gratuits des dernières 24 heures.',
+};
+const PHOTO = `(SELECT p.id FROM photos p WHERE p.user_id = u.id AND p.status = 'approved' ORDER BY p.id LIMIT 1) AS photo_id`;
+const CARD = `u.id, u.name, u.birthdate, u.city, u.intent, u.bio, ${PHOTO}`;
+const NOT_BLOCKED = `NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = u.id AND b.blocked_id = :me) OR (b.blocker_id = :me AND b.blocked_id = u.id))`;
+
+export function createApp(db, config) {
+  const app = express();
+  const uploads = path.join(config.dataDir, 'uploads');
+  const loginLimit = auth.rateLimiter(8, 15 * 60e3);
+  const ipLimit = auth.rateLimiter(60, 15 * 60e3);
+
+  app.disable('x-powered-by');
+  if (config.trustProxy) app.set('trust proxy', 1);
+
+  app.use((req, res, next) => {
+    res.set({
+      'Content-Security-Policy': "default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'same-origin',
+    });
+    if (config.production) res.set('Strict-Transport-Security', 'max-age=31536000');
+    next();
+  });
+  app.use(express.static(PUBLIC, { maxAge: config.production ? '1d' : 0 }));
+
+  // Anti-CSRF : une modification doit venir de notre propre site.
+  app.use((req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD') return next();
+    let sameHost = false;
+    try { sameHost = new URL(req.get('origin')).host === req.get('host'); } catch { /* origine absente ou invalide */ }
+    if (!sameHost) return fail(req, res, 403, 'Action refusée', 'Rechargez la page et réessayez.');
+    next();
+  });
+  app.use(express.urlencoded({ extended: false, limit: '20kb' }));
+
+  app.use((req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    req.token = auth.readToken(req);
+    req.user = auth.sessionUser(db, req.token);
+    if (req.user && Date.now() - req.user.last_seen > 5 * 60e3) {
+      db.run('UPDATE users SET last_seen = ? WHERE id = ?', Date.now(), req.user.id);
+    }
+    next();
+  });
+
+  // ---------- Outils ----------
+  function page(req, res, title, body, extra = {}) {
+    const unread = req.user
+      ? db.get(`SELECT COUNT(*) n FROM messages m JOIN matches x ON x.id = m.match_id
+          JOIN users u ON u.id = CASE WHEN x.a_id = :me THEN x.b_id ELSE x.a_id END
+          WHERE (x.a_id = :me OR x.b_id = :me) AND m.sender_id != :me AND m.read_at IS NULL
+          AND u.status = 'active' AND ${NOT_BLOCKED}`, { me: req.user.id }).n
+      : 0;
+    const key = String(req.query.info ?? '');
+    const notice = Object.hasOwn(NOTICES, key) ? NOTICES[key] : null;
+    res.send(views.layout({ title, user: req.user, path: req.path, unread, notice, ...extra }, body));
+  }
+  function fail(req, res, status, title, text) {
+    res.status(status);
+    page(req, res, title, views.message(title, text));
+  }
+  const notFound = (req, res) => fail(req, res, 404, 'Page introuvable', 'Cette page n’existe pas ou n’est plus disponible.');
+  const isPremium = (u) => u.premium_until > Date.now();
+  const member = (req, res, next) => {
+    if (!req.user) return res.redirect(303, '/connexion');
+    if (req.user.role !== 'member') return res.redirect(303, '/admin');
+    next();
+  };
+  const signedIn = (req, res, next) => (req.user ? next() : res.redirect(303, '/connexion'));
+  const admin = (req, res, next) => (req.user?.role === 'admin' ? next() : notFound(req, res));
+  const id = (v) => (/^\d{1,15}$/.test(v) ? Number(v) : 0);
+  const field = (req, name, max = 200) => String(req.body?.[name] ?? '').trim().slice(0, max);
+
+  const startSession = (res, userId) => {
+    const { token, maxAge } = auth.createSession(db, userId);
+    res.cookie(auth.COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: config.production, maxAge });
+  };
+  const likesLeft = (userId) => Math.max(0, config.freeLikesPerDay
+    - db.get("SELECT COUNT(*) n FROM swipes WHERE from_id = ? AND kind = 'like' AND created_at > ?", userId, Date.now() - 864e5).n);
+  const findMatch = (x, y) => db.get('SELECT * FROM matches WHERE a_id = ? AND b_id = ?', Math.min(x, y), Math.max(x, y));
+
+  /** Un membre que `me` a le droit de voir : compatible des deux côtés, actif, non bloqué. */
+  const visibleMember = (me, otherId) => db.get(
+    `SELECT ${CARD} FROM users u WHERE u.id = :id AND u.id != :me AND u.status = 'active' AND u.role = 'member'
+     AND u.gender = :seeking AND u.seeking = :gender AND ${NOT_BLOCKED}`,
+    { id: otherId, me: me.id, seeking: me.seeking, gender: me.gender },
+  );
+  /** La conversation, si `me` y participe et que l'autre est toujours joignable. */
+  function conversation(me, matchId) {
+    const match = db.get('SELECT * FROM matches WHERE id = ? AND (a_id = ? OR b_id = ?)', matchId, me.id, me.id);
+    const person = match && visibleMember(me, match.a_id === me.id ? match.b_id : match.a_id);
+    return person ? { match, person } : null;
+  }
+  const likers = (me) => db.all(
+    `SELECT ${CARD} FROM swipes s JOIN users u ON u.id = s.from_id
+     WHERE s.to_id = :me AND s.kind = 'like' AND u.status = 'active' AND ${NOT_BLOCKED}
+     AND NOT EXISTS (SELECT 1 FROM swipes m WHERE m.from_id = :me AND m.to_id = u.id)
+     ORDER BY s.created_at DESC LIMIT 100`, { me: me.id });
+  const removeFiles = (photos) => photos.forEach((p) => fs.rmSync(path.join(uploads, p.filename), { force: true }));
+
+  function readProfile(req) {
+    const v = { name: field(req, 'name', 30), city: field(req, 'city'), intent: field(req, 'intent') };
+    let error = null;
+    if ([...v.name].length < 2) error = 'Indiquez un prénom ou un pseudo d’au moins 2 lettres.';
+    else if (/\d{4}|@|https?:|www\./i.test(v.name)) error = 'Le prénom ne peut pas contenir de numéro ni de lien.';
+    else if (!CITIES.includes(v.city)) error = 'Choisissez une ville dans la liste.';
+    else if (!Object.hasOwn(INTENTS, v.intent)) error = 'Indiquez ce que vous cherchez.';
+    return { v, error };
+  }
+
+  // ---------- Pages publiques ----------
+  app.get('/', (req, res) => {
+    if (req.user) return res.redirect(303, req.user.role === 'admin' ? '/admin' : '/decouvrir');
+    page(req, res, 'Rencontres sérieuses au Togo', views.landing(), { wide: true });
+  });
+  app.get('/securite', (req, res) => page(req, res, 'Conseils de sécurité', views.safety()));
+  app.get('/confidentialite', (req, res) => page(req, res, 'Vie privée', views.privacy()));
+
+  app.get('/inscription', (req, res) => (req.user ? res.redirect(303, '/') : page(req, res, 'Inscription', views.signup())));
+  app.post('/inscription', async (req, res) => {
+    let { v, error } = readProfile(req);
+    Object.assign(v, { gender: field(req, 'gender'), seeking: field(req, 'seeking'), birthdate: field(req, 'birthdate'), phone: field(req, 'phone', 30) });
+    const password = String(req.body?.password ?? '');
+    const phone = normalizePhone(v.phone);
+    const age = ageOf(v.birthdate);
+    const genders = ['homme', 'femme'];
+    if (!error) {
+      if (!genders.includes(v.gender) || !genders.includes(v.seeking)) error = 'Indiquez qui vous êtes et qui vous souhaitez rencontrer.';
+      else if (age === null || age > 110) error = 'Cette date de naissance n’est pas valide.';
+      else if (age < 18) error = 'L’inscription est réservée aux personnes de 18 ans et plus.';
+      else if (!phone) error = 'Ce numéro n’est pas valide. Exemple : 90 00 00 00.';
+      else if (password.length < 8 || password.length > 100) error = 'Le mot de passe doit contenir entre 8 et 100 caractères.';
+      else if (field(req, 'accept') !== '1') error = 'Vous devez confirmer votre âge et avoir lu la page Vie privée.';
+      else if (!ipLimit(`signup:${req.ip}`)) error = 'Trop d’essais. Réessayez dans quelques minutes.';
+    }
+    if (!error) {
+      const hash = await auth.hashPassword(password);
+      const now = Date.now();
+      const r = db.run(
+        `INSERT INTO users (phone, password_hash, name, birthdate, gender, seeking, city, intent, created_at, last_seen)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (phone) DO NOTHING`,
+        phone, hash, v.name, v.birthdate, v.gender, v.seeking, v.city, v.intent, now, now,
+      );
+      if (r.changes) {
+        startSession(res, Number(r.lastInsertRowid));
+        return res.redirect(303, '/profil?info=bienvenue');
+      }
+      error = 'Un compte existe déjà avec ce numéro. Connectez-vous.';
+    }
+    res.status(400);
+    page(req, res, 'Inscription', views.signup(v), { error });
+  });
+
+  app.get('/connexion', (req, res) => (req.user ? res.redirect(303, '/') : page(req, res, 'Connexion', views.login())));
+  app.post('/connexion', async (req, res) => {
+    const raw = field(req, 'phone', 30);
+    const phone = normalizePhone(raw);
+    let error = 'Numéro ou mot de passe incorrect.';
+    if (!ipLimit(`login:${req.ip}`) || !loginLimit(`${req.ip}|${phone}`)) {
+      error = 'Trop d’essais. Réessayez dans 15 minutes.';
+    } else {
+      const user = phone && db.get('SELECT * FROM users WHERE phone = ?', phone);
+      const password = String(req.body?.password ?? '').slice(0, 100);
+      if (user && await auth.checkPassword(password, user.password_hash)) {
+        if (user.status === 'active') {
+          startSession(res, user.id);
+          return res.redirect(303, '/');
+        }
+        error = 'Ce compte est suspendu.';
+      }
+    }
+    res.status(400);
+    page(req, res, 'Connexion', views.login({ phone: raw }), { error });
+  });
+  app.post('/deconnexion', (req, res) => {
+    auth.destroySession(db, req.token);
+    res.clearCookie(auth.COOKIE);
+    res.redirect(303, '/');
+  });
+
+  // ---------- Découvrir ----------
+  function readFilters(q) {
+    const age = (v, d) => (/^\d{2}$/.test(v) && Number(v) >= 18 ? Number(v) : d);
+    let [min, max] = [age(q.min, 18), age(q.max, 99)];
+    if (min > max) [min, max] = [max, min];
+    const city = CITIES.includes(q.ville) ? q.ville : '';
+    return { min, max, city, query: new URLSearchParams({ ville: city, min, max }).toString() };
+  }
+  app.get('/decouvrir', member, (req, res) => {
+    const me = req.user;
+    const filters = readFilters(req.query);
+    const person = db.get(
+      `SELECT ${CARD} FROM users u
+       WHERE u.id != :me AND u.status = 'active' AND u.role = 'member' AND u.gender = :seeking AND u.seeking = :gender
+       AND (:city = '' OR u.city = :city) AND u.birthdate <= :youngest AND u.birthdate > :oldest AND ${NOT_BLOCKED}
+       AND NOT EXISTS (SELECT 1 FROM swipes s WHERE s.from_id = :me AND s.to_id = u.id)
+       ORDER BY u.last_seen DESC, u.id LIMIT 1`,
+      { me: me.id, seeking: me.seeking, gender: me.gender, city: filters.city, youngest: yearsAgo(filters.min), oldest: yearsAgo(filters.max + 1) },
+    );
+    page(req, res, 'Découvrir', views.discover({ person, filters, likers: likers(me).length, likesLeft: likesLeft(me.id), premium: isPremium(me) }));
+  });
+
+  app.post('/swipe', member, (req, res) => {
+    const me = req.user;
+    const other = visibleMember(me, id(field(req, 'id')));
+    const kind = field(req, 'kind');
+    if (!other || !['like', 'pass'].includes(kind)) return notFound(req, res);
+    const back = readFilters(Object.fromEntries(new URLSearchParams(field(req, 'back')))).query;
+    const existing = findMatch(me.id, other.id);
+    if (existing) return res.redirect(303, `/messages/${existing.id}`);
+    if (kind === 'like' && !isPremium(me) && likesLeft(me.id) === 0) return res.redirect(303, '/premium?info=limite');
+    const matchId = db.tx(() => {
+      db.run(`INSERT INTO swipes VALUES (?, ?, ?, ?)
+        ON CONFLICT (from_id, to_id) DO UPDATE SET kind = excluded.kind, created_at = excluded.created_at`, me.id, other.id, kind, Date.now());
+      const mutual = kind === 'like' && db.get("SELECT 1 FROM swipes WHERE from_id = ? AND to_id = ? AND kind = 'like'", other.id, me.id);
+      if (!mutual) return null;
+      return db.run('INSERT INTO matches (a_id, b_id, created_at) VALUES (?, ?, ?)', Math.min(me.id, other.id), Math.max(me.id, other.id), Date.now()).lastInsertRowid;
+    });
+    res.redirect(303, matchId ? `/messages/${matchId}` : `/decouvrir?${back}`);
+  });
+
+  app.get('/likes', member, (req, res) => {
+    const people = likers(req.user);
+    const premium = isPremium(req.user);
+    page(req, res, 'Ils vous ont aimé', views.likes({ count: people.length, people: premium ? people : [], premium }));
+  });
+
+  app.get('/membres/:id', member, (req, res) => {
+    const person = visibleMember(req.user, id(req.params.id));
+    if (!person) return notFound(req, res);
+    const photos = db.all("SELECT id FROM photos WHERE user_id = ? AND status = 'approved' ORDER BY id", person.id);
+    page(req, res, person.name, views.member({ person, photos, match: findMatch(req.user.id, person.id) }));
+  });
+  const block = (me, other) => db.run('INSERT OR IGNORE INTO blocks VALUES (?, ?, ?)', me, other, Date.now());
+  app.post('/membres/:id/bloquer', member, (req, res) => {
+    const person = visibleMember(req.user, id(req.params.id));
+    if (!person) return notFound(req, res);
+    block(req.user.id, person.id);
+    res.redirect(303, '/decouvrir?info=bloque');
+  });
+  app.post('/membres/:id/signaler', member, (req, res) => {
+    const person = visibleMember(req.user, id(req.params.id));
+    const reason = field(req, 'reason');
+    if (!person || !Object.hasOwn(REPORT_REASONS, reason)) return notFound(req, res);
+    db.tx(() => {
+      db.run('INSERT INTO reports (reporter_id, reported_id, reason, details, created_at) VALUES (?, ?, ?, ?, ?)',
+        req.user.id, person.id, reason, field(req, 'details', 1000), Date.now());
+      block(req.user.id, person.id);
+    });
+    res.redirect(303, '/decouvrir?info=signale');
+  });
+
+  // ---------- Messages ----------
+  app.get('/messages', member, (req, res) => {
+    const items = db.all(
+      `SELECT x.id AS match_id, ${CARD},
+         (SELECT body FROM messages m WHERE m.match_id = x.id ORDER BY m.id DESC LIMIT 1) AS last_body,
+         (SELECT COUNT(*) FROM messages m WHERE m.match_id = x.id AND m.sender_id != :me AND m.read_at IS NULL) AS unread
+       FROM matches x JOIN users u ON u.id = CASE WHEN x.a_id = :me THEN x.b_id ELSE x.a_id END
+       WHERE (x.a_id = :me OR x.b_id = :me) AND u.status = 'active' AND ${NOT_BLOCKED}
+       ORDER BY COALESCE((SELECT MAX(created_at) FROM messages m WHERE m.match_id = x.id), x.created_at) DESC`, { me: req.user.id });
+    page(req, res, 'Messages', views.matches({ items }));
+  });
+  const markRead = (matchId, me) => db.run('UPDATE messages SET read_at = ? WHERE match_id = ? AND sender_id != ? AND read_at IS NULL', Date.now(), matchId, me);
+  app.get('/messages/:id', member, (req, res) => {
+    const c = conversation(req.user, id(req.params.id));
+    if (!c) return notFound(req, res);
+    markRead(c.match.id, req.user.id);
+    const messages = db.all('SELECT * FROM messages WHERE match_id = ? ORDER BY id DESC LIMIT 200', c.match.id).reverse();
+    page(req, res, c.person.name, views.chat({ ...c, messages, me: req.user.id }));
+  });
+  app.get('/messages/:id/nouveaux', member, (req, res) => {
+    const c = conversation(req.user, id(req.params.id));
+    if (!c) return res.status(404).json([]);
+    const rows = db.all('SELECT id, sender_id, body, created_at FROM messages WHERE match_id = ? AND id > ? ORDER BY id LIMIT 100', c.match.id, id(String(req.query.apres)));
+    markRead(c.match.id, req.user.id);
+    res.json(rows.map((m) => ({ id: m.id, mine: m.sender_id === req.user.id, body: m.body, at: m.created_at })));
+  });
+  app.post('/messages/:id', member, (req, res) => {
+    const c = conversation(req.user, id(req.params.id));
+    if (!c) return notFound(req, res);
+    const body = field(req, 'body', 1000);
+    if (body) db.run('INSERT INTO messages (match_id, sender_id, body, created_at) VALUES (?, ?, ?, ?)', c.match.id, req.user.id, body, Date.now());
+    res.redirect(303, `/messages/${c.match.id}`);
+  });
+
+  // ---------- Profil et photos ----------
+  const myPhotos = (userId) => db.all('SELECT * FROM photos WHERE user_id = ? ORDER BY id', userId);
+  app.get('/profil', signedIn, (req, res) => page(req, res, 'Mon profil', views.profile({ user: req.user, photos: myPhotos(req.user.id) })));
+  app.post('/profil', member, (req, res) => {
+    const { v, error } = readProfile(req);
+    v.bio = field(req, 'bio', 500);
+    if (error) {
+      res.status(400);
+      return page(req, res, 'Mon profil', views.profile({ user: { ...req.user, ...v }, photos: myPhotos(req.user.id) }), { error });
+    }
+    db.run('UPDATE users SET name = ?, city = ?, intent = ?, bio = ? WHERE id = ?', v.name, v.city, v.intent, v.bio, req.user.id);
+    res.redirect(303, '/profil?info=enregistre');
+  });
+  app.post('/profil/supprimer', member, async (req, res) => {
+    if (!loginLimit(`delete:${req.user.id}`) || !await auth.checkPassword(String(req.body?.password ?? '').slice(0, 100), req.user.password_hash)) {
+      res.status(400);
+      return page(req, res, 'Mon profil', views.profile({ user: req.user, photos: myPhotos(req.user.id) }), { error: 'Mot de passe incorrect : le compte n’a pas été supprimé.' });
+    }
+    const photos = myPhotos(req.user.id);
+    db.run('DELETE FROM users WHERE id = ?', req.user.id);
+    removeFiles(photos);
+    res.clearCookie(auth.COOKIE);
+    res.redirect(303, '/?info=supprime');
+  });
+
+  app.post('/photos', member, express.raw({ type: 'image/jpeg', limit: '3mb' }), (req, res) => {
+    const jpeg = cleanJpeg(req.body);
+    if (!jpeg) return res.status(400).json({ error: 'Cette image n’est pas lisible.' });
+    if (myPhotos(req.user.id).length >= config.maxPhotos) return res.status(400).json({ error: 'Vous avez déjà le maximum de photos.' });
+    const filename = `${randomBytes(16).toString('hex')}.jpg`;
+    fs.writeFileSync(path.join(uploads, filename), jpeg);
+    db.run('INSERT INTO photos (user_id, filename, created_at) VALUES (?, ?, ?)', req.user.id, filename, Date.now());
+    res.json({ ok: true });
+  });
+  app.get('/photos/:id', signedIn, (req, res) => {
+    const photo = db.get('SELECT * FROM photos WHERE id = ?', id(req.params.id));
+    const allowed = photo && (photo.user_id === req.user.id || req.user.role === 'admin'
+      || (photo.status === 'approved' && visibleMember(req.user, photo.user_id)));
+    if (!allowed) return res.status(404).end();
+    res.set('Cache-Control', 'private, max-age=3600').type('jpeg').sendFile(photo.filename, { root: uploads, cacheControl: false });
+  });
+  function deletePhoto(photo) {
+    db.run('DELETE FROM photos WHERE id = ?', photo.id);
+    removeFiles([photo]);
+  }
+  app.post('/photos/:id/supprimer', member, (req, res) => {
+    const photo = db.get('SELECT * FROM photos WHERE id = ? AND user_id = ?', id(req.params.id), req.user.id);
+    if (!photo) return notFound(req, res);
+    deletePhoto(photo);
+    res.redirect(303, '/profil');
+  });
+
+  // ---------- Abonnement ----------
+  app.get('/premium', member, (req, res) => page(req, res, 'Premium', views.premium({ user: req.user, mode: config.paymentMode })));
+  app.post('/premium', member, (req, res) => {
+    if (config.paymentMode !== 'demo') return res.redirect(303, '/premium');
+    const reference = createPayment(db, req.user.id, field(req, 'plan'), 'demo');
+    res.redirect(303, reference ? `/paiement/${reference}` : '/premium');
+  });
+  const myPayment = (req) => config.paymentMode === 'demo'
+    && db.get("SELECT * FROM payments WHERE reference = ? AND user_id = ? AND status = 'pending' AND provider = 'demo'", req.params.ref, req.user.id);
+  app.get('/paiement/:ref', member, (req, res) => {
+    const payment = myPayment(req);
+    if (!payment) return notFound(req, res);
+    page(req, res, 'Paiement', views.demoPayment({ payment }));
+  });
+  app.post('/paiement/:ref', member, (req, res) => {
+    const payment = myPayment(req);
+    if (!payment || !confirmPayment(db, payment.reference)) return notFound(req, res);
+    res.redirect(303, '/premium?info=paye');
+  });
+
+  // ---------- Administration ----------
+  app.get('/admin', admin, (req, res) => {
+    const n = (sql, ...args) => db.get(sql, ...args).n;
+    const now = Date.now();
+    const stats = [
+      ['Membres', n("SELECT COUNT(*) n FROM users WHERE role = 'member'")],
+      ['Actifs sur 7 jours', n("SELECT COUNT(*) n FROM users WHERE role = 'member' AND last_seen > ?", now - 7 * 864e5)],
+      ['Abonnés Premium', n('SELECT COUNT(*) n FROM users WHERE premium_until > ?', now)],
+      ['Rencontres', n('SELECT COUNT(*) n FROM matches')],
+      ['Encaissé sur 30 jours', `${n("SELECT COALESCE(SUM(amount), 0) n FROM payments WHERE status = 'paid' AND provider != 'demo' AND paid_at > ?", now - 30 * 864e5).toLocaleString('fr-FR')} F`],
+    ];
+    page(req, res, 'Administration', views.admin({
+      stats,
+      photos: db.all("SELECT p.id, u.name FROM photos p JOIN users u ON u.id = p.user_id WHERE p.status = 'pending' ORDER BY p.id LIMIT 30"),
+      reports: db.all("SELECT r.*, u.name, u.status AS user_status FROM reports r JOIN users u ON u.id = r.reported_id WHERE r.status = 'open' ORDER BY r.id LIMIT 50"),
+      members: db.all("SELECT * FROM users WHERE role = 'member' ORDER BY id DESC LIMIT 30"),
+    }), { wide: true });
+  });
+  app.post('/admin/photos/:id', admin, (req, res) => {
+    const photo = db.get("SELECT * FROM photos WHERE id = ? AND status = 'pending'", id(req.params.id));
+    const action = field(req, 'action');
+    if (photo && action === 'approve') db.run("UPDATE photos SET status = 'approved' WHERE id = ?", photo.id);
+    if (photo && action === 'reject') deletePhoto(photo);
+    res.redirect(303, '/admin');
+  });
+  app.post('/admin/signalements/:id', admin, (req, res) => {
+    db.run("UPDATE reports SET status = 'closed' WHERE id = ?", id(req.params.id));
+    res.redirect(303, '/admin');
+  });
+  app.post('/admin/membres/:id/statut', admin, (req, res) => {
+    const status = field(req, 'status');
+    if (['active', 'suspended'].includes(status)) {
+      const userId = id(req.params.id);
+      db.run("UPDATE users SET status = ? WHERE id = ? AND role = 'member'", status, userId);
+      if (status === 'suspended') db.run("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE id = ? AND role = 'member')", userId);
+    }
+    res.redirect(303, '/admin');
+  });
+
+  app.use(notFound);
+  app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    const status = err.status >= 400 && err.status < 500 ? err.status : 500;
+    if (status === 500) console.error(err);
+    if (req.path === '/photos') return res.status(status).json({ error: 'La photo n’a pas pu être envoyée.' });
+    fail(req, res, status, 'Une erreur est survenue', 'Réessayez dans un instant.');
+  });
+  return app;
+}
