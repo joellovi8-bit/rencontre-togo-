@@ -271,9 +271,37 @@ test('une base créée avant cette version est mise à jour sans perte', () => {
   let d = openDb(old);
   d.run("INSERT INTO users (phone, password_hash, name, birthdate, gender, seeking, city, intent, created_at, last_seen) VALUES ('+22890', 'x', 'A', '1990-01-01', 'homme', 'femme', 'Lomé', 'amitie', 1, 1)");
   d.run('ALTER TABLE users DROP COLUMN phone_verified_at');
+  d.run('ALTER TABLE swipes DROP COLUMN question');
   d.close();
   d = openDb(old);
   assert.equal(d.get('SELECT phone_verified_at v FROM users').v, null);
+  assert.equal(d.all('SELECT question FROM swipes').length, 0);
   d.close();
   fs.rmSync(old, { recursive: true, force: true });
+});
+
+test('réponses aux questions : enregistrées, échappées, trois au maximum et sans doublon', async () => {
+  const me = await join();
+  const her = await join(woman);
+  const save = (cookie, data) => call(cookie, '/profil/reponses', data);
+  assert.equal((await save(her.cookie, { question0: 'plat', answer0: 'a', question1: 'plat', answer1: 'b' })).status, 400);
+  assert.equal((await save(her.cookie, { question0: 'toString', answer0: 'a' })).status, 400);
+  assert.equal((await save(her.cookie, { question0: '', answer0: 'a' })).status, 400);
+  const ok = { question0: 'plat', answer0: '<b>Fufu</b>', question1: 'rire', answer1: 'Tout', question2: 'voyage', answer2: '', question3: 'defaut', answer3: 'quatre' };
+  assert.equal((await save(her.cookie, ok)).headers.get('location'), '/profil?info=reponses');
+  assert.equal(db.get('SELECT COUNT(*) n FROM answers WHERE user_id = ?', her.id).n, 2);
+  const text = await (await call(me.cookie, `/membres/${her.id}`)).text();
+  assert.ok(text.includes('&lt;b&gt;Fufu') && text.includes('Numéro vérifié'));
+});
+
+test('aimer une réponse ouvre la conversation avec cette réponse', async () => {
+  const me = await join();
+  const her = await join(woman);
+  await call(her.cookie, '/profil/reponses', { question0: 'plat', answer0: 'Le fufu du dimanche' });
+  assert.equal((await call(me.cookie, '/swipe', { id: her.id, question: 'voyage' })).status, 404);
+  assert.match((await call(me.cookie, '/swipe', { id: her.id, question: 'plat' })).headers.get('location'), /^\/decouvrir/);
+  const chat = (await call(her.cookie, '/swipe', { id: me.id, kind: 'like' })).headers.get('location');
+  const text = await (await call(her.cookie, chat)).text();
+  assert.ok(text.includes('Test a aimé votre réponse') && text.includes('Le fufu du dimanche'));
+  assert.ok((await (await call(me.cookie, chat)).text()).includes('Vous avez aimé la réponse de Elle'));
 });

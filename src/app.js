@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { CITIES, INTENTS, REPORT_REASONS } from './config.js';
+import { CITIES, INTENTS, QUESTIONS, REPORT_REASONS } from './config.js';
 import * as auth from './auth.js';
 import * as views from './views.js';
 import { ageOf, cleanJpeg, normalizePhone, yearsAgo } from './util.js';
@@ -13,8 +13,9 @@ import { confirmPayment, createPayment } from './payments.js';
 
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
 const NOTICES = {
-  bienvenue: 'Bienvenue ! Ajoutez une photo et une présentation pour recevoir plus de réponses.',
+  bienvenue: 'Bienvenue ! Ajoutez une photo et répondez à trois questions : c’est ce que les autres liront en premier.',
   enregistre: 'Profil enregistré.',
+  reponses: 'Vos réponses sont enregistrées.',
   photo: 'Photo reçue. Elle sera visible après vérification.',
   signale: 'Merci, votre signalement a été transmis. Cette personne est bloquée.',
   bloque: 'Cette personne est bloquée.',
@@ -32,7 +33,7 @@ const SMS_ERRORS = {
 };
 const BAD_CODE = 'Ce code est incorrect ou a expiré. Après 5 essais, demandez un nouveau code.';
 const PHOTO = `(SELECT p.id FROM photos p WHERE p.user_id = u.id AND p.status = 'approved' ORDER BY p.id LIMIT 1) AS photo_id`;
-const CARD = `u.id, u.name, u.birthdate, u.city, u.intent, u.bio, ${PHOTO}`;
+const CARD = `u.id, u.name, u.birthdate, u.city, u.intent, u.bio, u.phone_verified_at, ${PHOTO}`;
 const NOT_BLOCKED = `NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = u.id AND b.blocked_id = :me) OR (b.blocker_id = :me AND b.blocked_id = u.id))`;
 
 export function createApp(db, config, sendSms = smsSender(config)) {
@@ -124,8 +125,11 @@ export function createApp(db, config, sendSms = smsSender(config)) {
     const person = match && visibleMember(me, match.a_id === me.id ? match.b_id : match.a_id);
     return person ? { match, person } : null;
   }
+  const answersOf = (userId) => db.all('SELECT question, answer FROM answers WHERE user_id = ? ORDER BY position', userId)
+    .filter((a) => Object.hasOwn(QUESTIONS, a.question));
+  const photosOf = (userId) => db.all("SELECT id FROM photos WHERE user_id = ? AND status = 'approved' ORDER BY id", userId);
   const likers = (me) => db.all(
-    `SELECT ${CARD} FROM swipes s JOIN users u ON u.id = s.from_id
+    `SELECT ${CARD}, (SELECT a.question FROM answers a WHERE a.user_id = :me AND a.question = s.question) AS liked FROM swipes s JOIN users u ON u.id = s.from_id
      WHERE s.to_id = :me AND s.kind = 'like' AND u.status = 'active' AND ${NOT_BLOCKED}
      AND NOT EXISTS (SELECT 1 FROM swipes m WHERE m.from_id = :me AND m.to_id = u.id)
      ORDER BY s.created_at DESC LIMIT 100`, { me: me.id });
@@ -298,22 +302,27 @@ export function createApp(db, config, sendSms = smsSender(config)) {
        ORDER BY u.last_seen DESC, u.id LIMIT 1`,
       { me: me.id, seeking: me.seeking, gender: me.gender, city: filters.city, youngest: yearsAgo(filters.min), oldest: yearsAgo(filters.max + 1) },
     );
-    page(req, res, 'Découvrir', views.discover({ person, filters, likers: likers(me).length, likesLeft: likesLeft(me.id), premium: isPremium(me) }));
+    const details = person && { photos: photosOf(person.id), answers: answersOf(person.id) };
+    page(req, res, 'Découvrir', views.discover({ person, ...details, filters, likers: likers(me).length, likesLeft: likesLeft(me.id), premium: isPremium(me) }), { wide: true });
   });
 
   app.post('/swipe', member, (req, res) => {
     const me = req.user;
     const other = visibleMember(me, id(field(req, 'id')));
-    const kind = field(req, 'kind');
+    // Aimer une réponse, c'est aimer la personne en disant ce qui a plu.
+    const question = field(req, 'question') || null;
+    const kind = question ? 'like' : field(req, 'kind');
     if (!other || !['like', 'pass'].includes(kind)) return notFound(req, res);
+    if (question && !answersOf(other.id).some((a) => a.question === question)) return notFound(req, res);
     const back = readFilters(Object.fromEntries(new URLSearchParams(field(req, 'back')))).query;
     const existing = findMatch(me.id, other.id);
     if (existing) return res.redirect(303, `/messages/${existing.id}`);
     if (kind === 'like' && !me.phone_verified_at) return res.redirect(303, '/verification?info=verifier');
     if (kind === 'like' && !isPremium(me) && likesLeft(me.id) === 0) return res.redirect(303, '/premium?info=limite');
     const matchId = db.tx(() => {
-      db.run(`INSERT INTO swipes VALUES (?, ?, ?, ?)
-        ON CONFLICT (from_id, to_id) DO UPDATE SET kind = excluded.kind, created_at = excluded.created_at`, me.id, other.id, kind, Date.now());
+      db.run(`INSERT INTO swipes (from_id, to_id, kind, created_at, question) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (from_id, to_id) DO UPDATE SET kind = excluded.kind, created_at = excluded.created_at, question = excluded.question`,
+      me.id, other.id, kind, Date.now(), question);
       const mutual = kind === 'like' && db.get("SELECT 1 FROM swipes WHERE from_id = ? AND to_id = ? AND kind = 'like'", other.id, me.id);
       if (!mutual) return null;
       return db.run('INSERT INTO matches (a_id, b_id, created_at) VALUES (?, ?, ?)', Math.min(me.id, other.id), Math.max(me.id, other.id), Date.now()).lastInsertRowid;
@@ -330,8 +339,9 @@ export function createApp(db, config, sendSms = smsSender(config)) {
   app.get('/membres/:id', member, (req, res) => {
     const person = visibleMember(req.user, id(req.params.id));
     if (!person) return notFound(req, res);
-    const photos = db.all("SELECT id FROM photos WHERE user_id = ? AND status = 'approved' ORDER BY id", person.id);
-    page(req, res, person.name, views.member({ person, photos, match: findMatch(req.user.id, person.id) }));
+    page(req, res, person.name, views.member({
+      person, photos: photosOf(person.id), answers: answersOf(person.id), match: findMatch(req.user.id, person.id),
+    }), { wide: true });
   });
   const block = (me, other) => db.run('INSERT OR IGNORE INTO blocks VALUES (?, ?, ?)', me, other, Date.now());
   app.post('/membres/:id/bloquer', member, (req, res) => {
@@ -369,7 +379,9 @@ export function createApp(db, config, sendSms = smsSender(config)) {
     if (!c) return notFound(req, res);
     markRead(c.match.id, req.user.id);
     const messages = db.all('SELECT * FROM messages WHERE match_id = ? ORDER BY id DESC LIMIT 200', c.match.id).reverse();
-    page(req, res, c.person.name, views.chat({ ...c, messages, me: req.user.id }));
+    const liked = db.all(`SELECT s.from_id, a.question, a.answer FROM swipes s JOIN answers a ON a.user_id = s.to_id AND a.question = s.question
+      WHERE (s.from_id = :me AND s.to_id = :other) OR (s.from_id = :other AND s.to_id = :me)`, { me: req.user.id, other: c.person.id });
+    page(req, res, c.person.name, views.chat({ ...c, messages, liked, me: req.user.id }));
   });
   app.get('/messages/:id/nouveaux', member, (req, res) => {
     const c = conversation(req.user, id(req.params.id));
@@ -388,21 +400,34 @@ export function createApp(db, config, sendSms = smsSender(config)) {
 
   // ---------- Profil et photos ----------
   const myPhotos = (userId) => db.all('SELECT * FROM photos WHERE user_id = ? ORDER BY id', userId);
-  app.get('/profil', signedIn, (req, res) => page(req, res, 'Mon profil', views.profile({ user: req.user, photos: myPhotos(req.user.id) })));
+  const showProfile = (req, res, { user = req.user, answers = answersOf(req.user.id), error = null } = {}) => {
+    if (error) res.status(400);
+    page(req, res, 'Mon profil', views.profile({ user, answers, photos: myPhotos(req.user.id) }), { error });
+  };
+  app.get('/profil', signedIn, (req, res) => showProfile(req, res));
+  app.post('/profil/reponses', member, (req, res) => {
+    const answers = Array.from({ length: config.maxAnswers }, (_, i) => (
+      { question: field(req, `question${i}`), answer: field(req, `answer${i}`, 160) })).filter((a) => a.answer);
+    let error = null;
+    if (answers.some((a) => !Object.hasOwn(QUESTIONS, a.question))) error = 'Choisissez une question pour chaque réponse.';
+    else if (new Set(answers.map((a) => a.question)).size < answers.length) error = 'Choisissez trois questions différentes.';
+    if (error) return showProfile(req, res, { answers, error });
+    db.tx(() => {
+      db.run('DELETE FROM answers WHERE user_id = ?', req.user.id);
+      answers.forEach((a, i) => db.run('INSERT INTO answers VALUES (?, ?, ?, ?)', req.user.id, a.question, a.answer, i));
+    });
+    res.redirect(303, '/profil?info=reponses');
+  });
   app.post('/profil', member, (req, res) => {
     const { v, error } = readProfile(req);
     v.bio = field(req, 'bio', 500);
-    if (error) {
-      res.status(400);
-      return page(req, res, 'Mon profil', views.profile({ user: { ...req.user, ...v }, photos: myPhotos(req.user.id) }), { error });
-    }
+    if (error) return showProfile(req, res, { user: { ...req.user, ...v }, error });
     db.run('UPDATE users SET name = ?, city = ?, intent = ?, bio = ? WHERE id = ?', v.name, v.city, v.intent, v.bio, req.user.id);
     res.redirect(303, '/profil?info=enregistre');
   });
   app.post('/profil/supprimer', member, async (req, res) => {
     if (!loginLimit(`delete:${req.user.id}`) || !await auth.checkPassword(String(req.body?.password ?? '').slice(0, 100), req.user.password_hash)) {
-      res.status(400);
-      return page(req, res, 'Mon profil', views.profile({ user: req.user, photos: myPhotos(req.user.id) }), { error: 'Mot de passe incorrect : le compte n’a pas été supprimé.' });
+      return showProfile(req, res, { error: 'Mot de passe incorrect : le compte n’a pas été supprimé.' });
     }
     const photos = myPhotos(req.user.id);
     db.run('DELETE FROM users WHERE id = ?', req.user.id);

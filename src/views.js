@@ -1,5 +1,6 @@
 import { html } from './html.js';
-import { CITIES, INTENTS, PLANS, REPORT_REASONS, config } from './config.js';
+import { CITIES, INTENTS, PLANS, QUESTIONS, REPORT_REASONS, config } from './config.js';
+import { LOOKS, portrait } from './portraits.js';
 import { ageOf, yearsAgo } from './util.js';
 
 const money = (n) => `${n.toLocaleString('fr-FR')} F CFA`;
@@ -18,13 +19,13 @@ const avatar = (u, size = '') => html`
 
 export function layout({ title, user, path = '', unread = 0, notice, error, wide }, body) {
   const link = (href, label, badge) => html`
-    <a href="${href}" ${path.startsWith(href) && html`aria-current="page"`}>${label}${badge > 0 && html` <b class="badge">${badge}</b>`}</a>`;
+    <a href="${href}" ${path.startsWith(href) && html`aria-current="page"`}>${label}${badge > 0 && html` <b class="count">${badge}</b>`}</a>`;
   return `<!doctype html>${html`
 <html lang="fr"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} · ${config.appName}</title>
 <meta name="description" content="Rencontres sérieuses entre célibataires au Togo et dans la diaspora.">
-<meta name="theme-color" content="#0b4f3c">
+<meta name="theme-color" content="#f3f7fb">
 <link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
 </head><body>
@@ -45,18 +46,32 @@ ${body}</main>
 </body></html>`}`;
 }
 
+const teaser = (look, name, question, answer) => html`
+  <figure class="${look}"><div>${portrait(LOOKS[look])}</div><figcaption><small>${question}</small><b>${answer}</b><span>${name}</span></figcaption></figure>`;
+
 export const landing = () => html`
-<section class="hero"><div>
-  <h1>Rencontrez quelqu’un de sérieux, près de chez vous.</h1>
-  <p class="lead">De Lomé à Dapaong, et jusque dans la diaspora : des célibataires qui disent clairement ce qu’ils cherchent.</p>
-  <p><a class="btn" href="/inscription">Créer mon profil gratuit</a></p>
-  <p class="muted">Déjà inscrit ? <a href="/connexion">Se connecter</a></p>
-</div></section>
-<section class="points">
-  <div><h2>L’intention d’abord</h2><p>Mariage, relation sérieuse ou amitié : c’est affiché sur chaque profil.</p></div>
-  <div><h2>Des photos vérifiées à la main</h2><p>Aucune photo n’est visible par les autres membres avant d’avoir été validée.</p></div>
-  <div><h2>Pas de messages non voulus</h2><p>On ne peut vous écrire que si vous vous êtes plu tous les deux. Votre numéro n’est jamais montré.</p></div>
-</section>`;
+<section class="hero">
+  <h1>On se plaît d’abord en se lisant.</h1>
+  <div class="lead"><p>Ici, chaque profil répond à de vraies questions. Vous savez quoi dire dès le premier message.</p>
+    <p class="go"><a class="btn" href="/inscription">Créer mon profil</a><span class="muted">Gratuit, en deux minutes</span></p></div>
+  <div class="wall">
+    ${teaser('akouvi', 'Akouvi, de la diaspora', QUESTIONS.pays, 'Le bruit du marché et les blagues de ma tante.')}
+    ${teaser('kodjo', 'Kodjo, Sokodé', QUESTIONS.voyage, 'Tout le Togo en moto.')}
+    ${teaser('essi', 'Essi, Kpalimé', QUESTIONS.defaut, 'Je chante faux, avec conviction.')}
+  </div>
+  <p class="muted note">Profils d’exemple, portraits dessinés.</p>
+</section>
+<section class="steps"><h2>De la première réponse au premier rendez-vous</h2>
+  <ol><li><h3>Répondez</h3><p>Choisissez trois questions. Deux phrases suffisent pour donner envie de vous connaître.</p></li>
+  <li><h3>Aimez une réponse</h3><p>Pas seulement une photo : dites ce qui vous a plu chez l’autre.</p></li>
+  <li><h3>Écrivez-vous</h3><p>Si c’est réciproque, la conversation s’ouvre, et le sujet est déjà trouvé.</p></li></ol></section>
+<section class="trust"><div class="afi">${portrait(LOOKS.afi)}</div><div>
+  <h2>Vous gardez la main</h2>
+  <dl><dt>Votre numéro reste caché</dt><dd>Il sert à vous connecter, jamais à vous contacter.</dd>
+  <dt>Les photos sont regardées une par une</dt><dd>Rien ne s’affiche avant d’avoir été validé.</dd>
+  <dt>Personne ne vous écrit sans votre accord</dt><dd>Il faut s’être plu tous les deux. Bloquer ou signaler prend deux secondes.</dd></dl>
+  <p><a href="/securite">Nos conseils pour un premier rendez-vous</a></p></div></section>
+<section class="last"><h2>Quelle est votre réponse ?</h2><p>« ${QUESTIONS.dimanche} », pour commencer.</p><a class="btn" href="/inscription">Créer mon profil</a></section>`;
 
 const profileFields = (v) => html`
   <label>Prénom ou pseudo<input name="name" required minlength="2" maxlength="30" autocomplete="given-name" value="${v.name}"></label>
@@ -127,46 +142,52 @@ export const reset = ({ phone, testCode }) => html`
 
 const likedBy = (n) => (n === 1 ? '1 personne vous a aimé' : `${n} personnes vous ont aimé`);
 
-export const discover = ({ person, filters, likers, likesLeft, premium }) => html`
+const verified = (p) => p.phone_verified_at && html`<span class="verified"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="10" fill="#1746ff"/><path d="M5.5 10.5L8.7 13.5L14.5 7" fill="none" stroke="#fff" stroke-width="2.2"/></svg>Numéro vérifié</span>`;
+
+/** Un profil complet. `hidden` contient les champs du formulaire ; sans lui, on ne peut pas aimer. */
+const fullProfile = ({ person, photos, answers, hidden, heading = 'h1', footer }) => {
+  const title = html`${person.name}, ${ageOf(person.birthdate)} ans`;
+  const more = photos.slice(1);
+  const picture = (p) => p && html`<img class="more" src="/photos/${p.id}" alt="Autre photo de ${person.name}" loading="lazy">`;
+  const inner = html`
+  ${avatar(person, 'big')}
+  <div class="read">
+    ${heading === 'h1' ? html`<h1>${title}</h1>` : html`<h2 class="name">${title}</h2>`}
+    <p class="meta">${person.city} · ${INTENTS[person.intent]} ${verified(person)}</p>
+    ${person.bio && html`<p class="bio">${person.bio}</p>`}
+    ${answers.map((a, i) => html`<section class="qa"><h3>${QUESTIONS[a.question]}</h3><p>${a.answer}</p>
+      ${hidden && html`<button class="soft" name="question" value="${a.question}">J’aime cette réponse</button>`}</section>${picture(more[i])}`)}
+    ${more.slice(answers.length).map(picture)}
+    ${!person.bio && !answers.length && html`<p class="muted">${person.name} n’a pas encore répondu aux questions.</p>`}
+  </div>
+  ${footer}`;
+  return hidden ? html`<form method="post" action="/swipe" class="person">${hidden}${inner}</form>` : html`<article class="person">${inner}</article>`;
+};
+const swipeFields = (person, back) => html`<input type="hidden" name="id" value="${person.id}">${back && html`<input type="hidden" name="back" value="${back}">`}`;
+const swipeButtons = (person, note) => html`<div class="actions"><button class="btn ghost" name="kind" value="pass">Passer</button><button class="btn" name="kind" value="like">J’aime ${person.name}</button>${note}</div>`;
+
+export const discover = ({ person, photos, answers, filters, likers, likesLeft, premium }) => html`
 <h1 class="sr">Découvrir</h1>
-${likers > 0 && html`<a class="strip" href="/likes"><span>${likedBy(likers)}</span><b>Voir</b></a>`}
-<details class="filters"><summary>Filtres : ${filters.city || 'toutes les villes'}, ${filters.min} à ${filters.max} ans</summary>
+<div class="tools">
+<details class="filters"><summary>${filters.city || 'Toutes les villes'}, ${filters.min} à ${filters.max} ans</summary>
   <form method="get" action="/decouvrir">
     <label>Ville<select name="ville"><option value="">Toutes</option>${cityOptions(filters.city)}</select></label>
     <label>Âge minimum<input type="number" name="min" min="18" max="99" value="${filters.min}"></label>
     <label>Âge maximum<input type="number" name="max" min="18" max="99" value="${filters.max}"></label>
     <button class="btn small">Appliquer</button>
   </form></details>
-${person ? html`
-<article class="person">
-  ${avatar(person, 'big')}
-  <div class="info">
-    <h2>${person.name}, ${ageOf(person.birthdate)} ans</h2>
-    <p class="meta">${person.city} · Cherche : ${INTENTS[person.intent].toLowerCase()}</p>
-    <p class="bio">${person.bio || 'Pas encore de présentation.'}</p>
-    <a href="/membres/${person.id}">Voir le profil</a>
-  </div>
-  <form method="post" action="/swipe" class="actions">
-    <input type="hidden" name="id" value="${person.id}"><input type="hidden" name="back" value="${filters.query}">
-    <button class="btn ghost" name="kind" value="pass">Passer</button>
-    <button class="btn like" name="kind" value="like">J’aime</button>
-  </form>
-</article>
-${!premium && html`<p class="muted center">${likesLeft} j’aime gratuit${likesLeft > 1 ? 's' : ''} disponible${likesLeft > 1 ? 's' : ''}</p>`}`
+${likers > 0 && html`<a class="strip" href="/likes">${likedBy(likers)}</a>`}</div>
+${person ? fullProfile({
+    person, photos, answers, heading: 'h2', hidden: swipeFields(person, filters.query),
+    footer: swipeButtons(person, !premium && html`<small>${likesLeft} j’aime gratuit${likesLeft > 1 ? 's' : ''} disponible${likesLeft > 1 ? 's' : ''}</small>`),
+  })
     : html`<div class="empty"><h2>Plus personne pour le moment</h2><p>Élargissez vos filtres ou revenez demain.</p><a class="btn small" href="/decouvrir">Enlever les filtres</a></div>`}`;
 
-export const member = ({ person, photos, match }) => html`
-<article class="person">
-  ${avatar(person, 'big')}
-  ${photos.length > 1 && html`<div class="gallery">${photos.slice(1).map((p) => html`<img src="/photos/${p.id}" alt="Autre photo de ${person.name}" loading="lazy">`)}</div>`}
-  <div class="info"><h1>${person.name}, ${ageOf(person.birthdate)} ans</h1>
-    <p class="meta">${person.city} · Cherche : ${INTENTS[person.intent].toLowerCase()}</p>
-    <p class="bio">${person.bio || 'Pas encore de présentation.'}</p></div>
-  ${match
-    ? html`<div class="actions"><a class="btn" href="/messages/${match.id}">Écrire un message</a></div>`
-    : html`<form method="post" action="/swipe" class="actions"><input type="hidden" name="id" value="${person.id}">
-        <button class="btn ghost" name="kind" value="pass">Passer</button><button class="btn like" name="kind" value="like">J’aime</button></form>`}
-</article>
+export const member = ({ person, photos, answers, match }) => html`
+${fullProfile({
+    person, photos, answers, hidden: !match && swipeFields(person),
+    footer: match ? html`<div class="actions one"><a class="btn" href="/messages/${match.id}">Écrire à ${person.name}</a></div>` : swipeButtons(person),
+  })}
 <details class="danger"><summary>Signaler ou bloquer ${person.name}</summary>
   <form method="post" action="/membres/${person.id}/signaler">
     <label>Raison<select name="reason" required><option value="">Choisir…</option>${options(Object.entries(REPORT_REASONS))}</select></label>
@@ -180,19 +201,21 @@ export const member = ({ person, photos, match }) => html`
 export const likes = ({ people, premium, count }) => html`
 <h1>Ils vous ont aimé</h1>
 ${count === 0 ? html`<div class="empty"><p>Personne pour le moment. Une présentation complète et une photo aident beaucoup.</p><a class="btn small" href="/profil">Compléter mon profil</a></div>`
-    : premium ? html`<ul class="list">${people.map((p) => html`<li><a href="/membres/${p.id}">${avatar(p)}<span><b>${p.name}, ${ageOf(p.birthdate)} ans</b><small>${p.city}</small></span></a></li>`)}</ul>`
+    : premium ? html`<ul class="list">${people.map((p) => html`<li><a href="/membres/${p.id}">${avatar(p)}<span><b>${p.name}, ${ageOf(p.birthdate)} ans</b><small>${p.liked ? html`A aimé votre réponse à « ${QUESTIONS[p.liked]} »` : p.city}</small></span></a></li>`)}</ul>`
       : html`<div class="empty"><h2>${likedBy(count)}</h2><p>Avec Premium, voyez tout de suite de qui il s’agit. Sinon, vous les croiserez peut-être dans Découvrir.</p><a class="btn" href="/premium">Voir les offres</a></div>`}`;
 
 export const matches = ({ items }) => html`
 <h1>Messages</h1>
 ${items.length ? html`<ul class="list">${items.map((m) => html`<li><a href="/messages/${m.match_id}">${avatar(m)}
-  <span><b>${m.name}</b><small class="ellipsis">${m.last_body || 'Vous vous êtes plu. Écrivez le premier message.'}</small></span>${m.unread > 0 && html`<b class="badge">${m.unread}</b>`}</a></li>`)}</ul>`
+  <span><b>${m.name}</b><small class="ellipsis">${m.last_body || 'Vous vous êtes plu. Écrivez le premier message.'}</small></span>${m.unread > 0 && html`<b class="count">${m.unread}</b>`}</a></li>`)}</ul>`
     : html`<div class="empty"><h2>Aucune conversation</h2><p>Quand deux personnes s’aiment, leur conversation s’ouvre ici.</p><a class="btn small" href="/decouvrir">Découvrir des profils</a></div>`}`;
 
-export const chat = ({ match, person, messages, me }) => html`
+export const chat = ({ match, person, messages, liked, me }) => html`
 <section class="chat">
   <header><a href="/messages" aria-label="Retour aux messages">←</a><a class="who" href="/membres/${person.id}">${avatar(person)}<b>${person.name}</b></a></header>
   <ol id="thread" data-match="${match.id}" data-last="${messages.at(-1)?.id ?? 0}" aria-live="polite">
+    ${messages.length === 0 && html`<li class="hint matched"><h1>Vous vous êtes plu !</h1></li>`}
+    ${liked.map((l) => html`<li class="hint quote"><small>${l.from_id === me ? `Vous avez aimé la réponse de ${person.name}` : `${person.name} a aimé votre réponse`}</small><b>${QUESTIONS[l.question]}</b><span>${l.answer}</span></li>`)}
     ${messages.length === 0 && html`<li class="hint">N’envoyez jamais d’argent à une personne que vous n’avez pas rencontrée.</li>`}
     ${messages.map((m) => html`<li class="${m.sender_id === me ? 'mine' : ''}"><p>${m.body}</p><time>${time(m.created_at)}</time></li>`)}
   </ol>
@@ -217,14 +240,27 @@ export const demoPayment = ({ payment }) => html`
   <button class="btn">Simuler le paiement</button><a href="/premium">Annuler</a>
 </form>`;
 
-export const profile = ({ user, photos }) => html`
+const missing = (user, photos, answers) => [
+  photos.length === 0 && 'une photo',
+  answers.length < config.maxAnswers && (answers.length ? `${config.maxAnswers - answers.length} réponse${config.maxAnswers - answers.length > 1 ? 's' : ''}` : 'trois réponses'),
+  !user.bio && 'une présentation',
+].filter(Boolean);
+
+export const profile = ({ user, photos, answers }) => html`
 <h1>Mon profil</h1>
+${user.role === 'member' && missing(user, photos, answers).length > 0 && html`<p class="flash">Pour un profil complet, ajoutez ${new Intl.ListFormat('fr').format(missing(user, photos, answers))}.</p>`}
 ${user.role === 'member' && html`
 <section class="card"><h2>Mes photos</h2>
   <div class="photos">${photos.map((p) => html`<figure><img src="/photos/${p.id}" alt="Ma photo"><figcaption>${p.status === 'approved' ? 'Visible' : 'En vérification'}</figcaption>
     <form method="post" action="/photos/${p.id}/supprimer" data-confirm="Supprimer cette photo ?"><button class="link">Supprimer</button></form></figure>`)}</div>
   ${photos.length < config.maxPhotos && html`<label class="btn small file">Ajouter une photo<input id="photo" type="file" accept="image/*"></label><p id="photo-status" class="muted" role="status">Votre visage, bien visible. ${config.maxPhotos} photos au maximum.</p>`}
 </section>
+<form method="post" action="/profil/reponses" class="card"><h2>Mes réponses</h2>
+  <p class="muted">Deux phrases suffisent. C’est là-dessus qu’on vous écrira.</p>
+  ${Array.from({ length: config.maxAnswers }, (_, i) => html`<div class="answer">
+    <label><span class="sr">Question ${i + 1}</span><select name="question${i}"><option value="">Choisir une question…</option>${options(Object.entries(QUESTIONS), answers[i]?.question)}</select></label>
+    <label><span class="sr">Réponse ${i + 1}</span><textarea name="answer${i}" rows="2" maxlength="160" placeholder="Votre réponse">${answers[i]?.answer}</textarea></label></div>`)}
+  <button class="btn">Enregistrer mes réponses</button></form>
 <form method="post" action="/profil" class="card"><h2>Mes informations</h2>
   ${profileFields(user)}
   <label>Présentation<textarea name="bio" rows="4" maxlength="500" placeholder="Votre métier, ce que vous aimez, la personne que vous espérez rencontrer">${user.bio}</textarea></label>
@@ -260,7 +296,7 @@ export const safety = () => html`<article class="prose"><h1>Conseils de sécurit
 <h2>En cas de danger</h2><p>Bloquez la personne et contactez la police ou la gendarmerie.</p></article>`;
 
 export const privacy = () => html`<article class="prose"><h1>Vie privée</h1>
-<h2>Ce que voient les autres membres</h2><p>Votre prénom ou pseudo, votre âge, votre ville, votre intention, votre présentation et vos photos validées. Votre numéro, votre date de naissance et le genre que vous souhaitez rencontrer ne sont pas affichés.</p>
+<h2>Ce que voient les autres membres</h2><p>Votre prénom ou pseudo, votre âge, votre ville, votre intention, votre présentation, vos réponses, vos photos validées et le fait que votre numéro est vérifié. Votre numéro, votre date de naissance et le genre que vous souhaitez rencontrer ne sont pas affichés.</p>
 <h2>Ce que nous enregistrons</h2><p>Les informations de votre profil, vos j’aime, vos messages, vos signalements et vos paiements. Nous gardons la trace des codes envoyés par SMS pendant deux jours environ, pour éviter les abus. Votre mot de passe est enregistré sous une forme illisible. Les données de localisation contenues dans vos photos sont retirées à l’envoi.</p>
 <h2>Qui y a accès</h2><p>L’équipe de modération voit les photos et les signalements. Nous n’utilisons aucun outil publicitaire ni de suivi.</p>
 <h2>Supprimer vos données</h2><p>Vous pouvez supprimer votre compte à tout moment depuis la page Profil. Votre profil, vos photos et vos messages sont alors effacés. Les paiements sont conservés sans lien avec vous.</p></article>`;

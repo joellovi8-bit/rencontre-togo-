@@ -25,7 +25,7 @@ Le site s'ouvre sur http://localhost:3000. `npm run seed` crée des profils fict
 | `SMS_PER_DAY` | Nombre maximum de SMS par jour pour tout le site (200 par défaut), pour limiter les frais |
 | `TRUST_PROXY=1` | À mettre derrière un proxy (Nginx, Caddy, hébergeur) |
 
-Villes, tarifs et limites sont dans `src/config.js`.
+Villes, questions des profils, tarifs et limites sont dans `src/config.js`.
 
 ## À faire avant le lancement
 

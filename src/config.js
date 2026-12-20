@@ -16,6 +16,7 @@ export const config = {
   trustProxy: process.env.TRUST_PROXY === '1',
   freeLikesPerDay: 10,
   maxPhotos: 3,
+  maxAnswers: 3,
 };
 
 // Tarifs proposés, en francs CFA. À ajuster avant le lancement.
@@ -34,6 +35,21 @@ export const INTENTS = {
   mariage: 'Mariage',
   serieux: 'Relation sérieuse',
   amitie: 'Amitié d’abord',
+};
+
+export const QUESTIONS = {
+  dimanche: 'Mon dimanche parfait',
+  craque: 'Je craque pour',
+  voyage: 'Le voyage dont je rêve',
+  plat: 'Le plat que je réussis toujours',
+  endroit: 'Mon endroit préféré',
+  rire: 'Ce qui me fait rire',
+  valeur: 'Ce qui compte le plus pour moi',
+  defaut: 'Mon petit défaut',
+  entente: 'On s’entendra si',
+  famille: 'Ma famille dirait de moi',
+  projet: 'Mon projet des prochaines années',
+  pays: 'Ce qui me manque quand je suis loin du pays',
 };
 
 export const REPORT_REASONS = {

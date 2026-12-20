@@ -27,6 +27,13 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS answers (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  question TEXT NOT NULL,
+  answer TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  PRIMARY KEY (user_id, question)
+);
 CREATE TABLE IF NOT EXISTS codes (
   phone TEXT NOT NULL,
   purpose TEXT NOT NULL CHECK (purpose IN ('verify','reset')),
@@ -56,6 +63,7 @@ CREATE TABLE IF NOT EXISTS swipes (
   to_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   kind TEXT NOT NULL CHECK (kind IN ('like','pass')),
   created_at INTEGER NOT NULL,
+  question TEXT,
   PRIMARY KEY (from_id, to_id)
 );
 CREATE INDEX IF NOT EXISTS swipes_to ON swipes (to_id, kind);
@@ -109,9 +117,11 @@ export function openDb(dataDir) {
   const db = new DatabaseSync(path.join(dataDir, 'rencontre.db'));
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
-  // Bases créées avant la vérification du numéro.
-  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'phone_verified_at')) {
-    db.exec('ALTER TABLE users ADD COLUMN phone_verified_at INTEGER');
+  // Colonnes ajoutées après la première version du site.
+  for (const [table, column, type] of [['users', 'phone_verified_at', 'INTEGER'], ['swipes', 'question', 'TEXT']]) {
+    if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) {
+      db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
+    }
   }
   return {
     get: (sql, ...args) => db.prepare(sql).get(...args),
