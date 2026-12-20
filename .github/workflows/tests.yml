@@ -1,0 +1,33 @@
+name: Tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  site:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm ci
+      - run: npm test
+  # Installe le site pour de vrai sur un Ubuntu jetable, comme sur le serveur.
+  installation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Installer
+        run: |
+          git switch -C essai
+          sudo git config --system --add safe.directory '*'
+          sudo SANS_MISE_A_JOUR=1 DOMAIN=localhost REPO="$GITHUB_WORKSPACE" BRANCH=essai bash deploy/installer.sh
+      - name: Vérifier
+        run: bash deploy/verifier.sh
+      - name: Journal
+        if: failure()
+        run: sudo journalctl -u rencontre-togo -u rencontre-togo-sauvegarde -u caddy -n 150 --no-pager

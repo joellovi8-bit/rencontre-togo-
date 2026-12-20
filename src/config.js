@@ -1,16 +1,23 @@
 import path from 'node:path';
 
 const production = process.env.NODE_ENV === 'production';
+// Version d'essai : le site est en ligne, mais il faut ce mot de passe pour y entrer.
+const sitePassword = process.env.SITE_PASSWORD || '';
+if (sitePassword && sitePassword.length < 10) throw new Error('SITE_PASSWORD doit contenir au moins 10 caractères.');
+const open = production && !sitePassword;
 
 export const config = {
   appName: process.env.APP_NAME || 'Rencontre Togo',
   production,
+  sitePassword,
+  // En production, seul le serveur web du même ordinateur (Caddy) parle au site.
+  host: process.env.HOST || (production ? '127.0.0.1' : undefined),
   port: Number(process.env.PORT || 3000),
   dataDir: path.resolve(process.env.DATA_DIR || 'data'),
-  // Le paiement de démonstration n'est jamais possible en production.
-  paymentMode: production ? 'off' : process.env.PAYMENT_MODE || 'demo',
-  // Même règle pour les SMS de test : sans prestataire, rien ne part en production.
-  smsMode: production ? 'off' : process.env.SMS_MODE || 'test',
+  // Le paiement de démonstration n'est possible que sur un PC ou pendant l'essai privé.
+  paymentMode: open ? 'off' : process.env.PAYMENT_MODE || 'demo',
+  // Même règle pour les SMS de test : sans prestataire, rien ne part sur le site public.
+  smsMode: open ? 'off' : process.env.SMS_MODE || 'test',
   smsPerNumberPerDay: 3,
   smsPerDay: Number(process.env.SMS_PER_DAY || 200),
   trustProxy: process.env.TRUST_PROXY === '1',

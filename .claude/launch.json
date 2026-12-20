@@ -1,1 +1,31 @@
-{"version":"0.0.1","configurations":[{"name":"rencontre-togo","runtimeExecutable":"node","runtimeArgs":["server.js"],"port":3000},{"name":"maquettes","runtimeExecutable":"node","runtimeArgs":["-e","const e=require('express');e().use(e.static('maquettes')).listen(3001)"],"port":3001}]}
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "rencontre-togo",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "server.js"
+      ],
+      "port": 3000
+    },
+    {
+      "name": "maquettes",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "const e=require('express');e().use(e.static('maquettes')).listen(3001)"
+      ],
+      "port": 3001
+    },
+    {
+      "name": "essai-prive",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.SITE_PASSWORD='essai-local-demo';process.env.PORT='3003';process.env.DATA_DIR='data/essai';import('./server.js')"
+      ],
+      "port": 3003
+    }
+  ]
+}

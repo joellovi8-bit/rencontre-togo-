@@ -1,4 +1,4 @@
-// Profils fictifs pour essayer le site en local. Refusé en production.
+// Profils fictifs pour essayer le site, sur un PC ou pendant l'essai privé. Refusé sur le site public.
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
@@ -8,9 +8,11 @@ import { openDb } from '../src/db.js';
 import { hashPassword } from '../src/auth.js';
 import { yearsAgo } from '../src/util.js';
 
-if (config.production) throw new Error('Les données de démonstration sont interdites en production.');
+const trial = config.production && config.sitePassword;
+if (config.production && !trial) throw new Error('Les données de démonstration sont interdites en production.');
 
-const DEMO_PASSWORD = 'demo-togo-2026';
+// En ligne, personne ne doit pouvoir entrer dans ces comptes : le mot de passe est aléatoire.
+const DEMO_PASSWORD = trial ? randomBytes(32).toString('hex') : 'demo-togo-2026';
 const people = [
   ['Afi', 27, 'femme', 'Lomé', 'mariage', 'Institutrice. J’aime cuisiner, chanter à la chorale et les longues discussions.'],
   ['Kossi', 32, 'homme', 'Lomé', 'serieux', 'Technicien réseau. Football le dimanche, calme le reste de la semaine.'],
@@ -37,7 +39,7 @@ const portraits = fileURLToPath(new URL('./demo-photos/', import.meta.url));
 const db = openDb(config.dataDir);
 // Membres : 90000001 à 90000008. Administration : 90000099.
 const phoneOf = (i) => `+2289000000${i + 1}`;
-if (!db.get('SELECT 1 FROM users LIMIT 1')) {
+if (!db.get("SELECT 1 FROM users WHERE phone BETWEEN '+22890000001' AND '+22890000008' LIMIT 1")) {
   const hash = await hashPassword(DEMO_PASSWORD);
   const add = (phone, [name, age, gender, city, intent, bio], role) => db.run(
     `INSERT INTO users (phone, password_hash, name, birthdate, gender, seeking, city, intent, bio, role, created_at, last_seen, phone_verified_at)
@@ -47,9 +49,9 @@ if (!db.get('SELECT 1 FROM users LIMIT 1')) {
   );
   // Kodjo (90000006) n'a pas vérifié son numéro, pour essayer cette étape.
   people.forEach((p, i) => add(phoneOf(i), p, 'member'));
-  add('+22890000099', ['Admin', 30, 'homme', 'Lomé', 'amitie', ''], 'admin');
+  if (!trial) add('+22890000099', ['Admin', 30, 'homme', 'Lomé', 'amitie', ''], 'admin');
   // Afi et Essi ont déjà aimé une réponse de Kossi (90000002).
-  db.run("INSERT INTO swipes (from_id, to_id, kind, created_at, question) SELECT id, 2, 'like', ?, 'rire' FROM users WHERE name IN ('Afi', 'Essi')", Date.now());
+  db.run("INSERT INTO swipes (from_id, to_id, kind, created_at, question) SELECT id, (SELECT id FROM users WHERE phone = '+22890000002'), 'like', ?, 'rire' FROM users WHERE phone IN ('+22890000001', '+22890000003')", Date.now());
 }
 // Complète les comptes de démonstration qui n'ont pas encore de réponses ou de photo.
 let completed = 0;
@@ -67,5 +69,5 @@ people.forEach(([name], i) => {
     db.run("INSERT INTO photos (user_id, filename, status, created_at) VALUES (?, ?, 'approved', ?)", user.id, filename, Date.now());
   }
 });
-console.log(completed ? `${completed} profils de démonstration prêts. Numéros et mot de passe : voir scripts/seed.js.` : 'Rien à ajouter.');
+console.log(completed ? `${completed} profils de démonstration prêts.${trial ? '' : ' Numéros et mot de passe : voir scripts/seed.js.'}` : 'Rien à ajouter.');
 db.close();

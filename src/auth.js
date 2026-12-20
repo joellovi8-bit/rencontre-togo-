@@ -44,6 +44,14 @@ export function destroySession(db, token) {
   if (token) db.run('DELETE FROM sessions WHERE token_hash = ?', hashToken(token));
 }
 
+/** Entrée du site pendant l'essai. Changer le mot de passe du site ferme tous les accès. */
+export const ACCESS_COOKIE = 'rt_acces';
+const accessToken = (sitePassword) => createHash('sha256').update(`acces:${sitePassword}`).digest('hex');
+const same = (a, b) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
+export const hasAccess = (req, sitePassword) => same(
+  (req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${ACCESS_COOKIE}=([a-f0-9]{64})`))?.[1] ?? '', accessToken(sitePassword));
+export const openAccess = (input, sitePassword) => (same(input, sitePassword) ? accessToken(sitePassword) : null);
+
 /** Compteur d'essais en mémoire (suffisant pour un seul serveur). */
 export function rateLimiter(max, windowMs) {
   const hits = new Map();

@@ -1,0 +1,16 @@
+[Unit]
+Description=Sauvegarde de Rencontre Togo
+
+[Service]
+Type=oneshot
+User=rencontre
+Group=rencontre
+WorkingDirectory=/opt/rencontre-togo
+EnvironmentFile=/etc/rencontre-togo.env
+ExecStart=/usr/bin/node scripts/backup.js
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/rencontre-togo /var/backups/rencontre-togo

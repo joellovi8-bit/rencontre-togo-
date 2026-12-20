@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Commandes du serveur : sudo rencontre <action>
+set -euo pipefail
+
+APP=/opt/rencontre-togo
+ENV_FILE=/etc/rencontre-togo.env
+BACKUPS=/var/backups/rencontre-togo
+
+as_site() { # lance un script du site avec ses réglages, sans droits d'administration
+  ( set -a; . "$ENV_FILE"; set +a; umask 077; cd "$APP"; exec runuser -u rencontre -- node "$@" )
+}
+healthy() {
+  for _ in $(seq 1 30); do
+    if curl -fsS -m 2 http://127.0.0.1:3000/sante >/dev/null 2>&1; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+install_code() {
+  npm --prefix "$APP" ci --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error &&
+  install -m 644 "$APP"/deploy/rencontre-togo.service "$APP"/deploy/rencontre-togo-sauvegarde.service \
+    "$APP"/deploy/rencontre-togo-sauvegarde.timer /etc/systemd/system/ &&
+  systemctl daemon-reload
+}
+backup() {
+  systemctl start rencontre-togo-sauvegarde.service
+  local last
+  last=$(find "$BACKUPS" -maxdepth 1 -name '20*.tar.gz' | sort | tail -1)
+  echo "Sauvegarde faite : $last"
+  # Copie récupérable depuis votre PC avec scp.
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+    local home; home=$(getent passwd "$SUDO_USER" | cut -d: -f6)
+    install -o "$SUDO_USER" -m 600 "$last" "$home/sauvegarde.tar.gz"
+    echo "Copie à récupérer : $home/sauvegarde.tar.gz"
+  fi
+}
+update() {
+  local old; old=$(git -C "$APP" rev-parse HEAD)
+  backup
+  git -C "$APP" fetch --quiet origin
+  git -C "$APP" merge --quiet --ff-only '@{upstream}'
+  if install_code && systemctl restart rencontre-togo && healthy; then
+    echo "Site à jour : $(git -C "$APP" log -1 --format='%h %s')"
+    return 0
+  fi
+  echo "La nouvelle version ne démarre pas : retour à la précédente."
+  git -C "$APP" reset --quiet --hard "$old"
+  install_code
+  systemctl restart rencontre-togo
+  if healthy; then echo "Ancienne version rétablie."; else echo "Le site ne répond pas. Tapez : sudo rencontre journal"; fi
+  return 1
+}
+restore() {
+  [ -f "${1:-}" ] || { echo "Indiquez une sauvegarde. Celles du serveur :"; ls -1 "$BACKUPS"; return 1; }
+  install -o rencontre -g rencontre -m 600 "$1" "$BACKUPS/a-restaurer.tar.gz"
+  systemctl stop rencontre-togo
+  local ok=0
+  as_site scripts/restore.js "$BACKUPS/a-restaurer.tar.gz" || ok=1
+  rm -f "$BACKUPS/a-restaurer.tar.gz"
+  systemctl start rencontre-togo
+  healthy || { echo "Le site ne répond pas. Tapez : sudo rencontre journal"; return 1; }
+  return "$ok"
+}
+
+main() {
+  [ "$(id -u)" = 0 ] || { echo "Ajoutez sudo devant : sudo rencontre ${1:-}"; exit 1; }
+  local action=${1:-aide}; shift || true
+  case "$action" in
+    etat)
+      if healthy; then echo "Le site répond."; else echo "Le site ne répond pas."; fi
+      systemctl is-active rencontre-togo caddy || true
+      df -h / | tail -1 | awk '{print "Disque utilisé : " $5 " (" $4 " libres)"}'
+      echo "Dernières sauvegardes :"; find "$BACKUPS" -maxdepth 1 -name '20*.tar.gz' -printf '%f\n' | sort | tail -3 ;;
+    journal) journalctl -u rencontre-togo -u caddy -n 60 --no-pager ;;
+    acces) grep '^SITE_PASSWORD=' "$ENV_FILE" | cut -d= -f2- ;;
+    admin) as_site scripts/make-admin.js "${1:-}" ;;
+    mot-de-passe) as_site scripts/new-password.js "${1:-}" ;;
+    exemples) as_site scripts/seed.js ;;
+    sauvegarder) backup ;;
+    restaurer) restore "${1:-}" ;;
+    mettre-a-jour) update ;;
+    installer-code) install_code ;;
+    attendre) healthy ;;
+    *)
+      cat <<'AIDE'
+Commandes : sudo rencontre <action>
+  etat                  le site marche-t-il ?
+  acces                 affiche le mot de passe à donner aux testeurs
+  admin 90000000        donne l'administration à un compte inscrit
+  mot-de-passe 90000000 donne un mot de passe provisoire à un membre
+  exemples              ajoute les 8 profils fictifs
+  sauvegarder           sauvegarde maintenant
+  restaurer FICHIER     remet une sauvegarde en place
+  mettre-a-jour         installe la dernière version de GitHub
+  journal               derniers messages du serveur
+AIDE
+      ;;
+  esac
+}
+main "$@"; exit

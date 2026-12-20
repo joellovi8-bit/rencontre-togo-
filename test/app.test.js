@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { createApp } from '../src/app.js';
 import { config } from '../src/config.js';
 import { sendCode } from '../src/codes.js';
@@ -304,4 +305,88 @@ test('aimer une réponse ouvre la conversation avec cette réponse', async () =>
   const text = await (await call(her.cookie, chat)).text();
   assert.ok(text.includes('Test a aimé votre réponse') && text.includes('Le fufu du dimanche'));
   assert.ok((await (await call(me.cookie, chat)).text()).includes('Vous avez aimé la réponse de Elle'));
+});
+
+test('essai privé : rien sans mot de passe, codes affichés, réinitialisation fermée', async () => {
+  const sitePassword = 'mot-de-passe-essai';
+  const app = createApp(db, { ...config, dataDir: dir, production: true, sitePassword }, fakeSms).listen(0);
+  await new Promise((r) => app.once('listening', r));
+  const origin = `http://127.0.0.1:${app.address().port}`;
+  const go = (cookie, url, data) => fetch(origin + url, {
+    redirect: 'manual', method: data ? 'POST' : 'GET', headers: { cookie, ...(data && { origin }) }, body: data && new URLSearchParams(data),
+  });
+  try {
+    for (const url of ['/', '/inscription', '/connexion', '/photos/1', '/admin', '/nimporte']) {
+      const res = await go('', url);
+      assert.equal(res.status, 401, url);
+      assert.match(res.headers.get('x-robots-tag'), /noindex/);
+    }
+    assert.equal((await go('', '/connexion', { phone: '90000001', password: 'x' })).status, 401);
+    assert.equal((await go('rt_acces=' + '0'.repeat(64), '/')).status, 401);
+    assert.equal((await go('', '/sante')).status, 200);
+    assert.equal((await go('', '/acces', { password: 'mauvais' })).status, 401);
+    const ok = await go('', '/acces', { password: sitePassword });
+    assert.equal(ok.status, 303);
+    assert.match(ok.headers.get('set-cookie'), /HttpOnly; Secure/);
+    const access = ok.headers.get('set-cookie').split(';')[0];
+    assert.ok((await (await go(access, '/')).text()).includes('Version d’essai'));
+
+    const me = await join({}, false);
+    const both = `${access}; ${me.cookie}`;
+    assert.ok((await (await go(both, '/verification/envoyer', {})).text()).includes('Mode test'));
+    const sent = codesFor(me.phone).length;
+    const forgot = await (await go(access, '/mot-de-passe-oublie', { phone: me.phone })).text();
+    assert.ok(forgot.includes('Pendant l’essai') && codesFor(me.phone).length === sent);
+    await go(access, '/nouveau-mot-de-passe', { phone: me.phone, code: '000000', password: 'nouveaumdp1' });
+    assert.ok((await go(both, '/profil')).status === 200);
+
+    let status;
+    for (let i = 0; i < 16; i++) status = (await go('', '/acces', { password: 'mauvais' })).status;
+    assert.equal(status, 429);
+  } finally {
+    app.closeAllConnections();
+    app.close();
+  }
+});
+
+const script = (name, args, env) => spawnSync(process.execPath, [`scripts/${name}.js`, ...args], { encoding: 'utf8', env: { ...process.env, ...env } });
+
+test('réglages de production : public fermé par défaut, essai ouvert, mot de passe court refusé', () => {
+  const read = (env) => spawnSync(process.execPath, ['--input-type=module', '-e', "import {config as c} from './src/config.js'; console.log(c.paymentMode, c.smsMode, c.host)"],
+    { encoding: 'utf8', env: { ...process.env, NODE_ENV: 'production', ...env } });
+  assert.equal(read({ SITE_PASSWORD: '' }).stdout.trim(), 'off off 127.0.0.1');
+  assert.equal(read({ SITE_PASSWORD: 'assez-long-ici' }).stdout.trim(), 'demo test 127.0.0.1');
+  assert.notEqual(read({ SITE_PASSWORD: 'court' }).status, 0);
+});
+
+test('sauvegarde et restauration, profils d’exemple et mot de passe provisoire', () => {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-'));
+  const env = { DATA_DIR: data, BACKUP_DIR: path.join(data, 'copies'), NODE_ENV: 'production', SITE_PASSWORD: 'mot-de-passe-essai' };
+  const count = () => { const d = openDb(data); const { n } = d.get('SELECT COUNT(*) n FROM users'); d.close(); return n; };
+  try {
+    assert.notEqual(script('seed', [], { ...env, SITE_PASSWORD: '' }).status, 0);
+    assert.equal(script('seed', [], env).status, 0);
+    assert.equal(count(), 8, 'pas de compte administrateur connu en ligne');
+    const photos = fs.readdirSync(path.join(data, 'uploads')).length;
+
+    const saved = script('backup', [], env);
+    assert.equal(saved.status, 0, saved.stderr);
+    const archive = saved.stdout.trim().split(/\r?\n/).at(-1);
+    const d = openDb(data); d.run('DELETE FROM users'); d.close();
+    fs.rmSync(path.join(data, 'uploads'), { recursive: true });
+
+    const bad = path.join(data, 'faux.tar.gz');
+    fs.writeFileSync(bad, 'rien');
+    assert.notEqual(script('restore', [bad], env).status, 0);
+    assert.equal(count(), 0, 'une archive abîmée ne change rien');
+    const restored = script('restore', [archive], env);
+    assert.equal(restored.status, 0, restored.stderr);
+    assert.equal(count(), 8);
+    assert.equal(fs.readdirSync(path.join(data, 'uploads')).length, photos);
+
+    assert.match(script('new-password', ['90000001'], env).stdout, /: [a-z0-9]{12}\s*$/);
+    assert.equal(script('new-password', ['99999999'], env).status, 1);
+  } finally {
+    fs.rmSync(data, { recursive: true, force: true });
+  }
 });

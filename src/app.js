@@ -42,6 +42,8 @@ export function createApp(db, config, sendSms = smsSender(config)) {
   const loginLimit = auth.rateLimiter(8, 15 * 60e3);
   const ipLimit = auth.rateLimiter(60, 15 * 60e3);
   const smsLimit = auth.rateLimiter(10, 60 * 60e3);
+  const accessLimit = auth.rateLimiter(15, 15 * 60e3);
+  const trial = Boolean(config.sitePassword);
 
   app.disable('x-powered-by');
   if (config.trustProxy) app.set('trust proxy', 1);
@@ -55,6 +57,8 @@ export function createApp(db, config, sendSms = smsSender(config)) {
     if (config.production) res.set('Strict-Transport-Security', 'max-age=31536000');
     next();
   });
+  if (config.sitePassword) app.use((req, res, next) => { res.set('X-Robots-Tag', 'noindex, nofollow'); next(); });
+  app.get('/sante', (req, res) => { db.get('SELECT 1'); res.type('text').send('ok'); });
   app.use(express.static(PUBLIC, { maxAge: config.production ? '1d' : 0 }));
 
   // Anti-CSRF : une modification doit venir de notre propre site.
@@ -66,6 +70,20 @@ export function createApp(db, config, sendSms = smsSender(config)) {
     next();
   });
   app.use(express.urlencoded({ extended: false, limit: '20kb' }));
+
+  // Essai privé : rien n'est visible sans le mot de passe du site.
+  if (config.sitePassword) {
+    const gate = (res, status, error) => res.status(status).set('Cache-Control', 'no-store')
+      .send(views.layout({ title: 'Accès réservé', gate: true, error }, views.gate()));
+    app.post('/acces', (req, res) => {
+      if (!accessLimit(req.ip)) return gate(res, 429, 'Trop d’essais. Réessayez dans 15 minutes.');
+      const token = auth.openAccess(String(req.body?.password ?? '').trim().slice(0, 200), config.sitePassword);
+      if (!token) return gate(res, 401, 'Ce mot de passe n’est pas le bon.');
+      res.cookie(auth.ACCESS_COOKIE, token, { httpOnly: true, sameSite: 'lax', secure: config.production, maxAge: 60 * 864e5 });
+      res.redirect(303, '/');
+    });
+    app.use((req, res, next) => (auth.hasAccess(req, config.sitePassword) ? next() : gate(res, 401)));
+  }
 
   app.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -87,7 +105,7 @@ export function createApp(db, config, sendSms = smsSender(config)) {
       : 0;
     const key = String(req.query.info ?? '');
     const notice = Object.hasOwn(NOTICES, key) ? NOTICES[key] : null;
-    res.send(views.layout({ title, user: req.user, path: req.path, unread, notice, ...extra }, body));
+    res.send(views.layout({ title, trial, user: req.user, path: req.path, unread, notice, ...extra }, body));
   }
   function fail(req, res, status, title, text) {
     res.status(status);
@@ -216,8 +234,8 @@ export function createApp(db, config, sendSms = smsSender(config)) {
   });
 
   // ---------- Codes par SMS ----------
-  /** Le code n'est affiché qu'en mode test ET sur cet ordinateur, jamais sur un vrai site. */
-  const testCode = (req, code) => (config.smsMode === 'test' && ['localhost', '127.0.0.1'].includes(req.hostname) ? code : null);
+  /** Le code n'est affiché qu'en mode test, sur cet ordinateur ou pendant l'essai privé. */
+  const testCode = (req, code) => (config.smsMode === 'test' && (trial || ['localhost', '127.0.0.1'].includes(req.hostname)) ? code : null);
   const askCode = (req, phone, purpose) => (smsLimit(`ip:${req.ip}`)
     ? sendCode(db, config, sendSms, phone, purpose) : { error: 'limite' });
   const showVerify = (req, res, view = {}, error = null) => {
@@ -245,6 +263,8 @@ export function createApp(db, config, sendSms = smsSender(config)) {
     res.redirect(303, '/verification');
   });
 
+  // Pendant l'essai, afficher ce code permettrait de prendre le compte d'un autre : l'organisateur s'en charge.
+  if (trial) app.use(['/mot-de-passe-oublie', '/nouveau-mot-de-passe'], (req, res) => page(req, res, 'Mot de passe oublié', views.trialForgot()));
   app.get('/mot-de-passe-oublie', (req, res) => page(req, res, 'Mot de passe oublié', views.forgot()));
   app.post('/mot-de-passe-oublie', async (req, res) => {
     const raw = field(req, 'phone', 30);

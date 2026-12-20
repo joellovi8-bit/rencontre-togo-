@@ -17,7 +17,7 @@ const avatar = (u, size = '') => html`
     ? html`<img src="/photos/${u.photo_id}" alt="Photo de ${u.name}" loading="lazy">`
     : html`<span aria-hidden="true">${[...u.name][0].toUpperCase()}</span>`}</div>`;
 
-export function layout({ title, user, path = '', unread = 0, notice, error, wide }, body) {
+export function layout({ title, user, path = '', unread = 0, notice, error, wide, gate, trial }, body) {
   const link = (href, label, badge) => html`
     <a href="${href}" ${path.startsWith(href) && html`aria-current="page"`}>${label}${badge > 0 && html` <b class="count">${badge}</b>`}</a>`;
   return `<!doctype html>${html`
@@ -29,8 +29,9 @@ export function layout({ title, user, path = '', unread = 0, notice, error, wide
 <link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
 </head><body>
+${trial && html`<p class="trial">Version d’essai : les profils d’exemple sont fictifs, aucun SMS ni paiement n’est réel.</p>`}
 <header class="top"><a class="brand" href="/">${config.appName}</a>
-${user
+${gate ? '' : user
     ? html`<nav class="tabs" aria-label="Navigation principale">
         ${user.role === 'admin'
     ? link('/admin', 'Administration')
@@ -42,7 +43,7 @@ ${user
 ${notice && html`<p class="flash" role="status">${notice}</p>`}
 ${error && html`<p class="flash bad" role="alert">${error}</p>`}
 ${body}</main>
-<footer><a href="/securite">Conseils de sécurité</a><a href="/confidentialite">Vie privée</a><span>Réservé aux plus de 18 ans</span></footer>
+<footer>${!gate && html`<a href="/securite">Conseils de sécurité</a><a href="/confidentialite">Vie privée</a>`}<span>Réservé aux plus de 18 ans</span></footer>
 </body></html>`}`;
 }
 
@@ -126,6 +127,18 @@ export const forgot = (v = {}) => html`
   <p>Indiquez le numéro de votre compte. Nous vous enverrons un code par SMS pour choisir un nouveau mot de passe.</p>
   <label>Numéro de téléphone<input type="tel" name="phone" required autocomplete="username" value="${v.phone}"></label>
   <button class="btn">Recevoir le code</button><a href="/connexion">Retour à la connexion</a>
+</form>`;
+
+export const trialForgot = () => html`<section class="card"><h1>Mot de passe oublié</h1>
+  <p>Pendant l’essai, aucun SMS n’est envoyé. Demandez un nouveau mot de passe à la personne qui vous a invité.</p>
+  <p><a href="/connexion">Retour à la connexion</a></p></section>`;
+
+export const gate = () => html`
+<form method="post" action="/acces" class="card">
+  <h1>Accès réservé</h1>
+  <p>Le site est en cours d’essai. Entrez le mot de passe reçu avec votre invitation.</p>
+  <label>Mot de passe d’accès<input type="password" name="password" required maxlength="200" autocomplete="current-password"></label>
+  <button class="btn">Entrer</button>
 </form>`;
 
 export const reset = ({ phone, testCode }) => html`
@@ -299,6 +312,6 @@ export const privacy = () => html`<article class="prose"><h1>Vie privée</h1>
 <h2>Ce que voient les autres membres</h2><p>Votre prénom ou pseudo, votre âge, votre ville, votre intention, votre présentation, vos réponses, vos photos validées et le fait que votre numéro est vérifié. Votre numéro, votre date de naissance et le genre que vous souhaitez rencontrer ne sont pas affichés.</p>
 <h2>Ce que nous enregistrons</h2><p>Les informations de votre profil, vos j’aime, vos messages, vos signalements et vos paiements. Nous gardons la trace des codes envoyés par SMS pendant deux jours environ, pour éviter les abus. Votre mot de passe est enregistré sous une forme illisible. Les données de localisation contenues dans vos photos sont retirées à l’envoi.</p>
 <h2>Qui y a accès</h2><p>L’équipe de modération voit les photos et les signalements. Nous n’utilisons aucun outil publicitaire ni de suivi.</p>
-<h2>Supprimer vos données</h2><p>Vous pouvez supprimer votre compte à tout moment depuis la page Profil. Votre profil, vos photos et vos messages sont alors effacés. Les paiements sont conservés sans lien avec vous.</p></article>`;
+<h2>Supprimer vos données</h2><p>Vous pouvez supprimer votre compte à tout moment depuis la page Profil. Votre profil, vos photos et vos messages sont alors effacés. Les paiements sont conservés sans lien avec vous. Nos copies de sauvegarde sont remplacées au fur et à mesure : vos données peuvent y rester deux à trois semaines.</p></article>`;
 
 export const message = (title, text) => html`<div class="empty"><h1>${title}</h1><p>${text}</p><a class="btn small" href="/">Retour à l’accueil</a></div>`;
