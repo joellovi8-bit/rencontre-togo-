@@ -48,8 +48,8 @@ footer{display:flex;flex-wrap:wrap;justify-content:center;gap:.4rem 1.25rem;padd
 
 /* Formulaires */
 .card{background:var(--card);border:1px solid var(--line);border-radius:.9rem;padding:1.25rem;margin-bottom:1.25rem}
-form.card,.filters form,.danger form{display:grid;gap:1rem}
-form.card>*,.danger p{margin:0}
+form.card,.stack,.filters form,.danger form{display:grid;gap:1rem}
+form.card>*,.stack>*,.danger p{margin:0}
 label{display:grid;gap:.3rem;font-weight:600}
 fieldset{border:0;padding:0;margin:0;display:grid;grid-template-columns:1fr 1fr;gap:.6rem}
 legend{font-weight:600;margin-bottom:.3rem}

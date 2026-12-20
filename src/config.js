@@ -9,6 +9,10 @@ export const config = {
   dataDir: path.resolve(process.env.DATA_DIR || 'data'),
   // Le paiement de démonstration n'est jamais possible en production.
   paymentMode: production ? 'off' : process.env.PAYMENT_MODE || 'demo',
+  // Même règle pour les SMS de test : sans prestataire, rien ne part en production.
+  smsMode: production ? 'off' : process.env.SMS_MODE || 'test',
+  smsPerNumberPerDay: 3,
+  smsPerDay: Number(process.env.SMS_PER_DAY || 200),
   trustProxy: process.env.TRUST_PROXY === '1',
   freeLikesPerDay: 10,
   maxPhotos: 3,

@@ -82,7 +82,47 @@ export const login = (v = {}) => html`
   <label>Numéro de téléphone<input type="tel" name="phone" required autocomplete="username" value="${v.phone}"></label>
   <label>Mot de passe<input type="password" name="password" required autocomplete="current-password"></label>
   <button class="btn">Se connecter</button>
+  <p><a href="/mot-de-passe-oublie">Mot de passe oublié ?</a></p>
   <p class="muted">Pas encore de compte ? <a href="/inscription">S’inscrire</a></p>
+</form>`;
+
+const codeField = html`<label>Code reçu par SMS<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,8}" maxlength="8" placeholder="123456"></label>`;
+const testNote = (testCode) => testCode && html`<p class="flash">Mode test, aucun SMS envoyé. Votre code : <b>${testCode}</b></p>`;
+
+export const verify = ({ user, sent, testCode }) => html`
+<section class="card"><h1>Vérifier mon numéro</h1>
+  ${testNote(testCode)}
+  ${sent ? html`<form method="post" action="/verification/code" class="stack">
+      <p>Entrez le code envoyé au ${user.phone}. Il est valable 10 minutes.</p>
+      ${codeField}<button class="btn">Valider</button></form>
+    <form method="post" action="/verification/envoyer"><button class="link">Envoyer un nouveau code</button></form>`
+    : html`<form method="post" action="/verification/envoyer" class="stack">
+      <p>Pour limiter les faux profils, chaque membre confirme son numéro avant son premier j’aime. Nous enverrons un code par SMS au <b>${user.phone}</b>.</p>
+      <button class="btn">Recevoir le code</button></form>`}
+</section>
+<details><summary>Ce n’est pas le bon numéro ?</summary>
+  <form method="post" action="/verification/numero" class="stack">
+    <label>Nouveau numéro<input type="tel" name="phone" required autocomplete="tel" placeholder="90 00 00 00"></label>
+    <button class="btn small">Changer le numéro</button></form></details>`;
+
+export const forgot = (v = {}) => html`
+<form method="post" action="/mot-de-passe-oublie" class="card">
+  <h1>Mot de passe oublié</h1>
+  <p>Indiquez le numéro de votre compte. Nous vous enverrons un code par SMS pour choisir un nouveau mot de passe.</p>
+  <label>Numéro de téléphone<input type="tel" name="phone" required autocomplete="username" value="${v.phone}"></label>
+  <button class="btn">Recevoir le code</button><a href="/connexion">Retour à la connexion</a>
+</form>`;
+
+export const reset = ({ phone, testCode }) => html`
+<form method="post" action="/nouveau-mot-de-passe" class="card">
+  <h1>Nouveau mot de passe</h1>
+  ${testNote(testCode)}
+  <p>Si un compte existe avec le ${phone}, un code lui a été envoyé. Il est valable 10 minutes.</p>
+  <input type="hidden" name="phone" value="${phone}" autocomplete="username">
+  ${codeField}
+  <label>Nouveau mot de passe<input type="password" name="password" required minlength="8" maxlength="100" autocomplete="new-password"><small>8 caractères au minimum. Vos autres appareils seront déconnectés.</small></label>
+  <button class="btn">Enregistrer</button>
+  <p class="muted">Rien reçu après une minute ? <a href="/mot-de-passe-oublie">Demander un autre code</a></p>
 </form>`;
 
 const likedBy = (n) => (n === 1 ? '1 personne vous a aimé' : `${n} personnes vous ont aimé`);
@@ -189,7 +229,7 @@ ${user.role === 'member' && html`
   ${profileFields(user)}
   <label>Présentation<textarea name="bio" rows="4" maxlength="500" placeholder="Votre métier, ce que vous aimez, la personne que vous espérez rencontrer">${user.bio}</textarea></label>
   <button class="btn">Enregistrer</button></form>`}
-<form method="post" action="/deconnexion" class="card"><h2>Compte</h2><p>${user.phone}</p><button class="btn ghost">Se déconnecter</button></form>
+<form method="post" action="/deconnexion" class="card"><h2>Compte</h2><p>${user.phone} · ${user.phone_verified_at ? 'numéro vérifié' : html`<a href="/verification">Vérifier mon numéro</a>`}</p><button class="btn ghost">Se déconnecter</button></form>
 ${user.role === 'member' && html`
 <details class="danger"><summary>Supprimer mon compte</summary>
   <form method="post" action="/profil/supprimer" data-confirm="Supprimer définitivement votre compte ?">
@@ -221,7 +261,7 @@ export const safety = () => html`<article class="prose"><h1>Conseils de sécurit
 
 export const privacy = () => html`<article class="prose"><h1>Vie privée</h1>
 <h2>Ce que voient les autres membres</h2><p>Votre prénom ou pseudo, votre âge, votre ville, votre intention, votre présentation et vos photos validées. Votre numéro, votre date de naissance et le genre que vous souhaitez rencontrer ne sont pas affichés.</p>
-<h2>Ce que nous enregistrons</h2><p>Les informations de votre profil, vos j’aime, vos messages, vos signalements et vos paiements. Votre mot de passe est enregistré sous une forme illisible. Les données de localisation contenues dans vos photos sont retirées à l’envoi.</p>
+<h2>Ce que nous enregistrons</h2><p>Les informations de votre profil, vos j’aime, vos messages, vos signalements et vos paiements. Nous gardons la trace des codes envoyés par SMS pendant deux jours environ, pour éviter les abus. Votre mot de passe est enregistré sous une forme illisible. Les données de localisation contenues dans vos photos sont retirées à l’envoi.</p>
 <h2>Qui y a accès</h2><p>L’équipe de modération voit les photos et les signalements. Nous n’utilisons aucun outil publicitaire ni de suivi.</p>
 <h2>Supprimer vos données</h2><p>Vous pouvez supprimer votre compte à tout moment depuis la page Profil. Votre profil, vos photos et vos messages sont alors effacés. Les paiements sont conservés sans lien avec vous.</p></article>`;
 

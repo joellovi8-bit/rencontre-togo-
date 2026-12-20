@@ -7,6 +7,8 @@ import { CITIES, INTENTS, REPORT_REASONS } from './config.js';
 import * as auth from './auth.js';
 import * as views from './views.js';
 import { ageOf, cleanJpeg, normalizePhone, yearsAgo } from './util.js';
+import { checkCode, sendCode } from './codes.js';
+import { smsSender } from './sms.js';
 import { confirmPayment, createPayment } from './payments.js';
 
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
@@ -18,17 +20,27 @@ const NOTICES = {
   bloque: 'Cette personne est bloquée.',
   paye: 'Paiement confirmé. Premium est actif.',
   supprime: 'Votre compte a été supprimé.',
+  verifier: 'Vérifiez votre numéro pour envoyer votre premier j’aime.',
+  verifie: 'Votre numéro est vérifié. Vous pouvez envoyer des j’aime.',
+  motdepasse: 'Votre mot de passe a été changé.',
   limite: 'Vous avez utilisé tous vos j’aime gratuits des dernières 24 heures.',
 };
+const SMS_ERRORS = {
+  attente: 'Un code vient d’être envoyé. Attendez une minute avant d’en demander un autre.',
+  limite: 'Trop de codes demandés. Réessayez demain.',
+  envoi: 'Le SMS n’a pas pu être envoyé. Réessayez plus tard.',
+};
+const BAD_CODE = 'Ce code est incorrect ou a expiré. Après 5 essais, demandez un nouveau code.';
 const PHOTO = `(SELECT p.id FROM photos p WHERE p.user_id = u.id AND p.status = 'approved' ORDER BY p.id LIMIT 1) AS photo_id`;
 const CARD = `u.id, u.name, u.birthdate, u.city, u.intent, u.bio, ${PHOTO}`;
 const NOT_BLOCKED = `NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id = u.id AND b.blocked_id = :me) OR (b.blocker_id = :me AND b.blocked_id = u.id))`;
 
-export function createApp(db, config) {
+export function createApp(db, config, sendSms = smsSender(config)) {
   const app = express();
   const uploads = path.join(config.dataDir, 'uploads');
   const loginLimit = auth.rateLimiter(8, 15 * 60e3);
   const ipLimit = auth.rateLimiter(60, 15 * 60e3);
+  const smsLimit = auth.rateLimiter(10, 60 * 60e3);
 
   app.disable('x-powered-by');
   if (config.trustProxy) app.set('trust proxy', 1);
@@ -199,6 +211,74 @@ export function createApp(db, config) {
     res.redirect(303, '/');
   });
 
+  // ---------- Codes par SMS ----------
+  /** Le code n'est affiché qu'en mode test ET sur cet ordinateur, jamais sur un vrai site. */
+  const testCode = (req, code) => (config.smsMode === 'test' && ['localhost', '127.0.0.1'].includes(req.hostname) ? code : null);
+  const askCode = (req, phone, purpose) => (smsLimit(`ip:${req.ip}`)
+    ? sendCode(db, config, sendSms, phone, purpose) : { error: 'limite' });
+  const showVerify = (req, res, view = {}, error = null) => {
+    if (error) res.status(400);
+    page(req, res, 'Vérifier mon numéro', views.verify({ user: req.user, ...view }), { error });
+  };
+  const unverified = (req, res, next) => (req.user.phone_verified_at ? res.redirect(303, '/decouvrir') : next());
+
+  app.get('/verification', member, unverified, (req, res) => showVerify(req, res));
+  app.post('/verification/envoyer', member, unverified, async (req, res) => {
+    const { code, error } = await askCode(req, req.user.phone, 'verify');
+    showVerify(req, res, { sent: error !== 'envoi', testCode: testCode(req, code) }, SMS_ERRORS[error]);
+  });
+  app.post('/verification/code', member, unverified, (req, res) => {
+    if (!checkCode(db, req.user.phone, 'verify', field(req, 'code'))) return showVerify(req, res, { sent: true }, BAD_CODE);
+    db.run('UPDATE users SET phone_verified_at = ? WHERE id = ? AND phone = ?', Date.now(), req.user.id, req.user.phone);
+    res.redirect(303, '/decouvrir?info=verifie');
+  });
+  app.post('/verification/numero', member, unverified, (req, res) => {
+    const phone = normalizePhone(field(req, 'phone', 30));
+    if (!phone) return showVerify(req, res, {}, 'Ce numéro n’est pas valide. Exemple : 90 00 00 00.');
+    if (!ipLimit(`number:${req.user.id}`)) return showVerify(req, res, {}, 'Trop d’essais. Réessayez dans quelques minutes.');
+    const changed = db.run('UPDATE OR IGNORE users SET phone = ? WHERE id = ? AND phone_verified_at IS NULL', phone, req.user.id).changes;
+    if (!changed) return showVerify(req, res, {}, 'Un compte existe déjà avec ce numéro.');
+    res.redirect(303, '/verification');
+  });
+
+  app.get('/mot-de-passe-oublie', (req, res) => page(req, res, 'Mot de passe oublié', views.forgot()));
+  app.post('/mot-de-passe-oublie', async (req, res) => {
+    const raw = field(req, 'phone', 30);
+    const phone = normalizePhone(raw);
+    const refuse = (error) => {
+      res.status(400);
+      page(req, res, 'Mot de passe oublié', views.forgot({ phone: raw }), { error });
+    };
+    if (!phone) return refuse('Ce numéro n’est pas valide. Exemple : 90 00 00 00.');
+    if (!smsLimit(`forgot:${req.ip}`)) return refuse(SMS_ERRORS.limite);
+    // Même réponse dans tous les cas : on ne révèle pas si le numéro est inscrit.
+    const user = db.get("SELECT id FROM users WHERE phone = ? AND status = 'active'", phone);
+    const { code } = user ? await sendCode(db, config, sendSms, phone, 'reset') : {};
+    page(req, res, 'Nouveau mot de passe', views.reset({ phone, testCode: testCode(req, code) }));
+  });
+  app.post('/nouveau-mot-de-passe', async (req, res) => {
+    const phone = normalizePhone(field(req, 'phone', 30));
+    const password = String(req.body?.password ?? '');
+    const refuse = (error) => {
+      res.status(400);
+      page(req, res, 'Nouveau mot de passe', phone ? views.reset({ phone }) : views.forgot(), { error });
+    };
+    if (password.length < 8 || password.length > 100) return refuse('Le mot de passe doit contenir entre 8 et 100 caractères.');
+    if (!phone || !ipLimit(`reset:${req.ip}`) || !checkCode(db, phone, 'reset', field(req, 'code'))) return refuse(BAD_CODE);
+    const hash = await auth.hashPassword(password);
+    const user = db.tx(() => {
+      const u = db.get("SELECT id FROM users WHERE phone = ? AND status = 'active'", phone);
+      if (!u) return null;
+      // Recevoir le SMS prouve aussi que le numéro lui appartient.
+      db.run('UPDATE users SET password_hash = ?, phone_verified_at = COALESCE(phone_verified_at, ?) WHERE id = ?', hash, Date.now(), u.id);
+      db.run('DELETE FROM sessions WHERE user_id = ?', u.id);
+      return u;
+    });
+    if (!user) return refuse(BAD_CODE);
+    startSession(res, user.id);
+    res.redirect(303, '/profil?info=motdepasse');
+  });
+
   // ---------- Découvrir ----------
   function readFilters(q) {
     const age = (v, d) => (/^\d{2}$/.test(v) && Number(v) >= 18 ? Number(v) : d);
@@ -229,6 +309,7 @@ export function createApp(db, config) {
     const back = readFilters(Object.fromEntries(new URLSearchParams(field(req, 'back')))).query;
     const existing = findMatch(me.id, other.id);
     if (existing) return res.redirect(303, `/messages/${existing.id}`);
+    if (kind === 'like' && !me.phone_verified_at) return res.redirect(303, '/verification?info=verifier');
     if (kind === 'like' && !isPremium(me) && likesLeft(me.id) === 0) return res.redirect(303, '/premium?info=limite');
     const matchId = db.tx(() => {
       db.run(`INSERT INTO swipes VALUES (?, ?, ?, ?)
@@ -325,6 +406,7 @@ export function createApp(db, config) {
     }
     const photos = myPhotos(req.user.id);
     db.run('DELETE FROM users WHERE id = ?', req.user.id);
+    db.run('DELETE FROM codes WHERE phone = ?', req.user.phone);
     removeFiles(photos);
     res.clearCookie(auth.COOKIE);
     res.redirect(303, '/?info=supprime');

@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS users (
   role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('member','admin')),
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','suspended')),
   premium_until INTEGER NOT NULL DEFAULT 0,
+  phone_verified_at INTEGER,
   created_at INTEGER NOT NULL,
   last_seen INTEGER NOT NULL
 );
@@ -26,6 +27,22 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   expires_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS codes (
+  phone TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('verify','reset')),
+  salt TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (phone, purpose)
+);
+CREATE TABLE IF NOT EXISTS sms_log (
+  id INTEGER PRIMARY KEY,
+  phone TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sms_log_phone ON sms_log (phone, created_at);
 CREATE TABLE IF NOT EXISTS photos (
   id INTEGER PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -92,6 +109,10 @@ export function openDb(dataDir) {
   const db = new DatabaseSync(path.join(dataDir, 'rencontre.db'));
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
+  // Bases créées avant la vérification du numéro.
+  if (!db.prepare('PRAGMA table_info(users)').all().some((c) => c.name === 'phone_verified_at')) {
+    db.exec('ALTER TABLE users ADD COLUMN phone_verified_at INTEGER');
+  }
   return {
     get: (sql, ...args) => db.prepare(sql).get(...args),
     all: (sql, ...args) => db.prepare(sql).all(...args),

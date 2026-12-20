@@ -20,15 +20,16 @@ Le site s'ouvre sur http://localhost:3000. `npm run seed` crée des profils fict
 
 | Nom | Rôle |
 | --- | --- |
-| `NODE_ENV=production` | Cookies sécurisés (HTTPS obligatoire), paiement de démonstration coupé |
+| `NODE_ENV=production` | Cookies sécurisés (HTTPS obligatoire), paiement de démonstration et SMS de test coupés |
 | `PORT`, `DATA_DIR` | Port et dossier des données |
+| `SMS_PER_DAY` | Nombre maximum de SMS par jour pour tout le site (200 par défaut), pour limiter les frais |
 | `TRUST_PROXY=1` | À mettre derrière un proxy (Nginx, Caddy, hébergeur) |
 
 Villes, tarifs et limites sont dans `src/config.js`.
 
 ## À faire avant le lancement
 
-- [ ] Vérifier le numéro par SMS, et permettre de réinitialiser le mot de passe
+- [ ] Brancher un prestataire SMS dans `src/sms.js` : sans lui, personne ne peut envoyer de j'aime ni changer un mot de passe oublié en production
 - [ ] Brancher un vrai paiement Mobile Money (`confirmPayment` dans `src/payments.js`)
 - [ ] Faire relire la page Vie privée et écrire les conditions d'utilisation
 - [ ] Choisir un hébergement avec disque persistant et sauvegardes automatiques

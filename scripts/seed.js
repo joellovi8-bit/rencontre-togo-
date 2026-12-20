@@ -24,11 +24,13 @@ if (db.get('SELECT 1 FROM users LIMIT 1')) {
 } else {
   const hash = await hashPassword(DEMO_PASSWORD);
   const add = (phone, [name, age, gender, city, intent, bio], role) => db.run(
-    `INSERT INTO users (phone, password_hash, name, birthdate, gender, seeking, city, intent, bio, role, created_at, last_seen)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO users (phone, password_hash, name, birthdate, gender, seeking, city, intent, bio, role, created_at, last_seen, phone_verified_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     phone, hash, name, yearsAgo(age), gender, gender === 'homme' ? 'femme' : 'homme', city, intent, bio, role, Date.now(), Date.now(),
+    name === 'Kodjo' ? null : Date.now(),
   );
   // Membres : 90000001 à 90000008. Administration : 90000099.
+  // Kodjo (90000006) n'a pas vérifié son numéro, pour essayer cette étape.
   people.forEach((p, i) => add(`+2289000000${i + 1}`, p, 'member'));
   add('+22890000099', ['Admin', 30, 'homme', 'Lomé', 'amitie', ''], 'admin');
   // Afi et Essi ont déjà aimé Kossi (90000002).
