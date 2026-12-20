@@ -34,6 +34,17 @@ const answers = {
   Akouvi: { pays: 'Le bruit du marché et les blagues de ma tante.', projet: 'Un projet à deux, ici ou là-bas.', dimanche: 'Un appel vidéo de deux heures avec toute la famille.' },
   Komlan: { pays: 'La mer, et le pain chaud du matin.', famille: 'Que je reviens toujours avec trop de valises.', craque: 'Une femme qui a son avis sur tout.' },
 };
+// Détails du profil : taille, métier, religion, enfants, études, langues, centres d'intérêt.
+const details = {
+  Afi: [163, 'Institutrice', 'catholique', 'aucun', 'licence', 'fr,ewe,mina', 'cuisine,musique,foi,famille'],
+  Kossi: [178, 'Technicien réseau', 'protestant', 'aucun', 'bac2', 'fr,ewe,en', 'football,technologie,cinema'],
+  Essi: [167, 'Étudiante en gestion', 'evangelique', 'aucun', 'bac', 'fr,ewe', 'nature,danse,musique,mode'],
+  Yao: [181, 'Commerçant', 'musulman', 'maison', 'secondaire', 'fr,kabiye,tem', 'entreprise,famille,football'],
+  Abla: [160, 'Couturière', 'catholique', 'ailleurs', 'metier', 'fr,mina', 'mode,cuisine,foi'],
+  Kodjo: [175, 'Photographe', 'aucune', 'aucun', 'licence', 'fr,tem,en', 'photo,voyage,nature'],
+  Akouvi: [170, 'Infirmière', 'catholique', 'aucun', 'licence', 'fr,ewe,en', 'voyage,lecture,famille'],
+  Komlan: [184, 'Ingénieur', 'protestant', 'aucun', 'master', 'fr,ewe,en', 'technologie,lecture,entreprise'],
+};
 const portraits = fileURLToPath(new URL('./demo-photos/', import.meta.url));
 
 const db = openDb(config.dataDir);
@@ -63,6 +74,8 @@ people.forEach(([name], i) => {
     if (name !== 'Kodjo') db.run('UPDATE users SET phone_verified_at = COALESCE(phone_verified_at, ?) WHERE id = ?', Date.now(), user.id);
     completed += 1;
   }
+  db.run(`UPDATE users SET height = ?, job = ?, religion = ?, children = ?, education = ?, languages = ?, interests = ?
+    WHERE id = ? AND height IS NULL`, ...details[name], user.id);
   if (!db.get('SELECT 1 FROM photos WHERE user_id = ? AND status = \'approved\'', user.id)) {
     const filename = `${randomBytes(16).toString('hex')}.jpg`;
     fs.copyFileSync(path.join(portraits, `${name.toLowerCase()}.jpg`), path.join(config.dataDir, 'uploads', filename));

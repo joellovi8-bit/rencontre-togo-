@@ -24,11 +24,13 @@ const wrong = (code) => (code === '000000' ? '111111' : '000000');
 // Avance l'horloge des SMS d'un numéro de deux minutes.
 const wait = (phone) => db.run('UPDATE sms_log SET created_at = created_at - 120000 WHERE phone = ?', `+228${phone}`);
 let nextPhone = 90000000;
+const pushed = [];
+const fakePush = { publicKey: 'cle-test', send: (userId, message) => pushed.push({ userId, ...message }) };
 
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-'));
   db = openDb(dir);
-  server = createApp(db, { ...config, dataDir: dir, paymentMode: 'demo', freeLikesPerDay: 2 }, fakeSms).listen(0);
+  server = createApp(db, { ...config, dataDir: dir, paymentMode: 'demo', freeLikesPerDay: 2 }, fakeSms, fakePush).listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://localhost:${server.address().port}`;
 });
@@ -59,7 +61,8 @@ async function pair() {
   const [a, b] = [await join(), await join(woman)];
   await call(a.cookie, '/swipe', { id: b.id, kind: 'like' });
   const res = await call(b.cookie, '/swipe', { id: a.id, kind: 'like' });
-  return { a, b, chat: res.headers.get('location') };
+  assert.match(res.headers.get('location'), /^\/match\/\d+$/);
+  return { a, b, chat: res.headers.get('location').replace('/match/', '/messages/') };
 }
 const segment = (marker, data) => Buffer.concat([Buffer.from([0xff, marker, 0, data.length + 2]), data]);
 const jpeg = Buffer.concat([
@@ -109,7 +112,6 @@ test('une requête venue d’un autre site est refusée', async () => {
 
 test('j’aime réciproque, messages, et accès interdit aux autres', async () => {
   const { a, b, chat } = await pair();
-  assert.match(chat, /^\/messages\/\d+$/);
   await call(a.cookie, chat, { body: '<script>alert(1)</script>' });
   const text = await (await call(b.cookie, chat)).text();
   assert.ok(text.includes('&lt;script&gt;alert(1)'));
@@ -118,7 +120,7 @@ test('j’aime réciproque, messages, et accès interdit aux autres', async () =
   assert.equal((await call(intruder.cookie, chat)).status, 404);
   assert.equal((await call(intruder.cookie, chat, { body: 'x' })).status, 404);
   assert.equal((await call(intruder.cookie, `${chat}/nouveaux?apres=0`)).status, 404);
-  assert.equal((await (await call(b.cookie, `${chat}/nouveaux?apres=0`)).json()).length, 1);
+  assert.equal((await (await call(b.cookie, `${chat}/nouveaux?apres=0`)).json()).messages.length, 1);
 });
 
 test('bloquer coupe la conversation des deux côtés', async () => {
@@ -301,7 +303,7 @@ test('aimer une réponse ouvre la conversation avec cette réponse', async () =>
   await call(her.cookie, '/profil/reponses', { question0: 'plat', answer0: 'Le fufu du dimanche' });
   assert.equal((await call(me.cookie, '/swipe', { id: her.id, question: 'voyage' })).status, 404);
   assert.match((await call(me.cookie, '/swipe', { id: her.id, question: 'plat' })).headers.get('location'), /^\/decouvrir/);
-  const chat = (await call(her.cookie, '/swipe', { id: me.id, kind: 'like' })).headers.get('location');
+  const chat = (await call(her.cookie, '/swipe', { id: me.id, kind: 'like' })).headers.get('location').replace('/match/', '/messages/');
   const text = await (await call(her.cookie, chat)).text();
   assert.ok(text.includes('Test a aimé votre réponse') && text.includes('Le fufu du dimanche'));
   assert.ok((await (await call(me.cookie, chat)).text()).includes('Vous avez aimé la réponse de Elle'));
@@ -389,4 +391,156 @@ test('sauvegarde et restauration, profils d’exemple et mot de passe provisoire
   } finally {
     fs.rmSync(data, { recursive: true, force: true });
   }
+});
+
+// ---------- Étape 1 : fonctions inspirées des grandes applications ----------
+const premium = (id) => db.run('UPDATE users SET premium_until = ? WHERE id = ?', Date.now() + 864e5, id);
+const page = async (cookie, url) => (await call(cookie, url)).text();
+
+test('profil détaillé : valeurs contrôlées, affichées, et recherche par critères', async () => {
+  const me = await join({ city: 'Bassar' });
+  const her = await join({ ...woman, name: 'Détaillée', city: 'Bassar' });
+  const base = { name: 'Détaillée', city: 'Bassar', intent: 'mariage', bio: '' };
+  const save = (extra) => call(her.cookie, '/profil', new URLSearchParams([...Object.entries(base), ...extra]));
+  assert.equal((await save([['height', '99']])).status, 400);
+  assert.equal((await save([['job', 'Appelez le 90123456']])).status, 400);
+  assert.equal((await save(['cuisine', 'musique', 'danse', 'football', 'sport', 'lecture', 'mode'].map((i) => ['interests', i]))).status, 400);
+  const ok = await save([['height', '172'], ['job', 'Pharmacienne'], ['religion', 'musulman'], ['children', 'aucun'],
+    ['education', 'master'], ['languages', 'fr'], ['languages', 'kabiye'], ['languages', 'pirate'], ['interests', 'lecture']]);
+  assert.equal(ok.status, 303);
+  const u = db.get('SELECT * FROM users WHERE id = ?', her.id);
+  assert.deepEqual([u.height, u.religion, u.education, u.languages, u.interests], [172, 'musulman', 'master', 'fr,kabiye', 'lecture']);
+  const text = await page(me.cookie, `/membres/${her.id}`);
+  assert.ok(text.includes('1,72 m') && text.includes('Pharmacienne') && text.includes('Kabiyè') && text.includes('Master ou plus'));
+  const found = async (q) => (await page(me.cookie, `/decouvrir?ville=Bassar&${q}`)).includes('Détaillée');
+  assert.equal(await found('religion=musulman&etudes=master&interet=lecture&taille=170&verifie=1'), true);
+  assert.equal(await found('religion=catholique'), false);
+  assert.equal(await found('taille=180'), false);
+  assert.equal(await found('interet=cuisine'), false);
+  assert.equal(await found('photo=1'), false);
+  assert.equal(await found("religion=x' OR 1=1 --"), true); // critère inconnu : ignoré
+});
+
+test('super like : un par jour sans Premium, montré en premier, et écran de match', async () => {
+  const me = await join({ city: 'Vogan' });
+  const [first, second] = [await join({ ...woman, city: 'Vogan' }), await join({ ...woman, city: 'Vogan' })];
+  assert.match((await call(me.cookie, '/swipe', { id: second.id, kind: 'super' })).headers.get('location'), /^\/decouvrir/);
+  assert.equal((await call(me.cookie, '/swipe', { id: first.id, kind: 'super' })).headers.get('location'), '/premium?info=superlimite');
+  assert.equal(pushed.at(-1).userId, second.id);
+  // Elle voit d'abord celui qui lui a fait un super like, avec le badge.
+  const text = await page(second.cookie, '/decouvrir?ville=Vogan');
+  assert.ok(text.includes(`name="id" value="${me.id}"`) && text.includes('Vous a fait un super like'));
+  const res = await call(second.cookie, '/swipe', { id: me.id, kind: 'like' });
+  const matchUrl = res.headers.get('location');
+  assert.match(matchUrl, /^\/match\/\d+$/);
+  assert.ok((await page(me.cookie, matchUrl)).includes('C’est un match'));
+  assert.equal((await call(first.cookie, matchUrl)).status, 404);
+  assert.equal(pushed.at(-1).userId, me.id);
+  assert.equal(pushed.at(-1).title, 'Nouveau match !');
+  premium(me.id);
+  assert.match((await call(me.cookie, '/swipe', { id: first.id, kind: 'super' })).headers.get('location'), /^\/decouvrir/);
+});
+
+test('retour en arrière et Boost réservés à Premium', async () => {
+  const me = await join({ city: 'Tchamba' });
+  const her = await join({ ...woman, name: 'Revenante', city: 'Tchamba' });
+  await call(me.cookie, '/swipe', { id: her.id, kind: 'pass' });
+  assert.ok(!(await page(me.cookie, '/decouvrir?ville=Tchamba')).includes('Revenante'));
+  assert.equal((await call(me.cookie, '/swipe/retour', {})).headers.get('location'), '/premium?info=premium');
+  assert.equal((await call(me.cookie, '/boost', {})).headers.get('location'), '/premium?info=premium');
+  premium(me.id);
+  const back = (await call(me.cookie, '/swipe/retour', {})).headers.get('location');
+  assert.equal(back, `/decouvrir?revoir=${her.id}`);
+  assert.ok((await page(me.cookie, back)).includes('Revenante'));
+  assert.equal((await call(me.cookie, '/boost', {})).headers.get('location'), '/decouvrir?info=boost');
+  assert.equal((await call(me.cookie, '/boost', {})).headers.get('location'), '/decouvrir?info=boostattente');
+  // Un profil en Boost passe devant les autres.
+  const viewer = await join({ ...woman, city: 'Tchamba' });
+  const other = await join({ city: 'Tchamba' });
+  db.run('UPDATE users SET last_seen = ? WHERE id = ?', Date.now() + 1000, other.id);
+  assert.ok((await page(viewer.cookie, '/decouvrir?ville=Tchamba')).includes(`name="id" value="${me.id}"`));
+});
+
+test('visites du profil : nombre sans Premium, noms avec Premium, jamais les bloqués', async () => {
+  const me = await join();
+  const visitor = await join({ ...woman, name: 'Visiteuse' });
+  await call(visitor.cookie, `/membres/${me.id}`);
+  await call(visitor.cookie, `/membres/${me.id}`);
+  let text = await page(me.cookie, '/visites');
+  assert.ok(text.includes('1 personne a regardé votre profil') && !text.includes('Visiteuse'));
+  premium(me.id);
+  assert.ok((await page(me.cookie, '/visites')).includes('Visiteuse'));
+  await call(me.cookie, `/membres/${visitor.id}/bloquer`, {});
+  text = await page(me.cookie, '/visites');
+  assert.ok(!text.includes('Visiteuse'));
+});
+
+test('favoris : ajouter, retirer, et rien pour un profil invisible', async () => {
+  const me = await join();
+  const her = await join({ ...woman, name: 'Préférée' });
+  const toggle = () => call(me.cookie, `/membres/${her.id}/favori`, { from: 'favoris' });
+  assert.equal((await toggle()).headers.get('location'), '/favoris');
+  assert.ok((await page(me.cookie, '/favoris')).includes('Préférée'));
+  await toggle();
+  assert.ok(!(await page(me.cookie, '/favoris')).includes('Préférée'));
+  const man = await join();
+  assert.equal((await call(me.cookie, `/membres/${man.id}/favori`, {})).status, 404);
+});
+
+test('photos dans les messages, accusé de lecture et notification', async () => {
+  const { a, b, chat } = await pair();
+  const up = (who, body) => call(who.cookie, `${chat}/photos`, body, { 'content-type': 'image/jpeg' });
+  assert.equal((await up(a, Buffer.alloc(300))).status, 400);
+  assert.equal((await up(a, jpeg)).status, 200);
+  assert.equal(pushed.at(-1).userId, b.id);
+  assert.ok(!pushed.at(-1).body.includes('GPS'));
+  const msg = db.get('SELECT * FROM messages WHERE sender_id = ? AND image IS NOT NULL', a.id);
+  const file = path.join(dir, 'uploads', msg.image);
+  assert.ok(!fs.readFileSync(file).includes('GPS-SECRET'));
+  const url = `${chat}/photos/${msg.id}`;
+  assert.equal((await call(b.cookie, url)).status, 200);
+  const intruder = await join();
+  assert.equal((await call(intruder.cookie, url)).status, 404);
+  assert.equal((await up(intruder, jpeg)).status, 404);
+  await call(a.cookie, chat, { body: 'Tu as vu ?' });
+  const poll = async (who) => (await call(who.cookie, `${chat}/nouveaux?apres=0`)).json();
+  assert.equal((await poll(a)).seen, null);
+  await poll(b);
+  const mine = await poll(a);
+  assert.equal(mine.seen, mine.messages.at(-1).id);
+  assert.equal(mine.messages[0].image, url);
+  // La suppression du compte efface aussi les photos envoyées.
+  await call(a.cookie, '/profil/supprimer', { password: 'motdepasse1' });
+  assert.ok(!fs.existsSync(file));
+});
+
+test('en ligne : affiché seulement si la personne l’accepte', async () => {
+  const me = await join();
+  const her = await join({ ...woman, name: 'Discrète' });
+  await call(her.cookie, '/profil');
+  assert.ok((await page(me.cookie, `/membres/${her.id}`)).includes('En ligne'));
+  assert.equal((await call(her.cookie, '/profil/options', {})).headers.get('location'), '/profil?info=options');
+  assert.ok(!(await page(me.cookie, `/membres/${her.id}`)).includes('En ligne'));
+});
+
+test('notifications : seuls les vrais services de notification sont acceptés', async () => {
+  const me = await join();
+  const sub = (endpoint) => call(me.cookie, '/notifications', Buffer.from(JSON.stringify({ endpoint, keys: { p256dh: 'B'.repeat(87), auth: 'a'.repeat(22) } })), { 'content-type': 'application/json' });
+  for (const bad of ['http://fcm.googleapis.com/x', 'https://169.254.169.254/latest', 'https://fcm.googleapis.com.pirate.example/x', 'https://localhost:3000/', 'https://fcm.googleapis.com:8443/x']) {
+    assert.equal((await sub(bad)).status, 400, bad);
+  }
+  assert.equal((await sub('https://fcm.googleapis.com/fcm/send/abc')).status, 200);
+  assert.equal(db.get('SELECT COUNT(*) n FROM push_subscriptions WHERE user_id = ?', me.id).n, 1);
+  await call(me.cookie, '/notifications/retirer', Buffer.from(JSON.stringify({ endpoint: 'https://fcm.googleapis.com/fcm/send/abc' })), { 'content-type': 'application/json' });
+  assert.equal(db.get('SELECT COUNT(*) n FROM push_subscriptions WHERE user_id = ?', me.id).n, 0);
+  assert.equal((await call('', '/notifications', Buffer.from('{}'), { 'content-type': 'application/json' })).status, 303);
+});
+
+test('application installable : manifeste, icônes et service worker', async () => {
+  const manifest = await (await call('', '/manifest.webmanifest')).json();
+  assert.equal(manifest.display, 'standalone');
+  for (const icon of manifest.icons) assert.equal((await call('', icon.src)).headers.get('content-type'), 'image/png');
+  const sw = await call('', '/sw.js');
+  assert.equal(sw.headers.get('cache-control'), 'no-cache');
+  assert.ok((await page('', '/')).includes('rel="manifest"'));
 });

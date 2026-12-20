@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "description": "Plateforme de rencontres pour célibataires au Togo",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
@@ -15,5 +17,8 @@
     "restore": "node scripts/restore.js",
     "test": "node --test"
   },
-  "dependencies": { "express": "^5.1.0" }
+  "dependencies": {
+    "express": "^5.1.0",
+    "web-push": "^4.0.0"
+  }
 }

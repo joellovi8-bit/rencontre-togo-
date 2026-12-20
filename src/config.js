@@ -24,6 +24,10 @@ export const config = {
   freeLikesPerDay: 10,
   maxPhotos: 3,
   maxAnswers: 3,
+  maxInterests: 6,
+  superLikesPerDay: { free: 1, premium: 5 },
+  boostMinutes: 30,
+  pushContact: process.env.PUSH_CONTACT || 'mailto:contact@rencontre-togo.invalid',
 };
 
 // Tarifs proposés, en francs CFA. À ajuster avant le lancement.
@@ -57,6 +61,38 @@ export const QUESTIONS = {
   famille: 'Ma famille dirait de moi',
   projet: 'Mon projet des prochaines années',
   pays: 'Ce qui me manque quand je suis loin du pays',
+};
+
+// Détails du profil, tous facultatifs. Les clés sont enregistrées, les textes affichés.
+export const DETAILS = {
+  religion: {
+    label: 'Religion',
+    options: {
+      catholique: 'Catholique', protestant: 'Protestante', evangelique: 'Évangélique', musulman: 'Musulmane',
+      traditionnelle: 'Religion traditionnelle', autre: 'Autre religion', aucune: 'Sans religion',
+    },
+  },
+  children: {
+    label: 'Enfants',
+    options: { aucun: 'Pas d’enfant', maison: 'A des enfants, à la maison', ailleurs: 'A des enfants, pas à la maison' },
+  },
+  education: {
+    label: 'Études',
+    options: {
+      secondaire: 'Secondaire', bac: 'Baccalauréat', bac2: 'BTS ou bac+2', licence: 'Licence', master: 'Master ou plus',
+      metier: 'Apprentissage ou métier',
+    },
+  },
+};
+
+export const LANGUAGES = {
+  fr: 'Français', ewe: 'Éwé', kabiye: 'Kabiyè', mina: 'Mina', tem: 'Tem', en: 'Anglais', autre: 'Autre langue',
+};
+
+export const INTERESTS = {
+  cuisine: 'Cuisine', musique: 'Musique', danse: 'Danse', football: 'Football', sport: 'Sport', foi: 'Vie spirituelle',
+  lecture: 'Lecture', voyage: 'Voyages', cinema: 'Films et séries', mode: 'Mode', nature: 'Nature',
+  entreprise: 'Entrepreneuriat', technologie: 'Technologie', famille: 'Famille', photo: 'Photo', jeux: 'Jeux',
 };
 
 export const REPORT_REASONS = {

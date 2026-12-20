@@ -99,6 +99,31 @@ CREATE TABLE IF NOT EXISTS reports (
   status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','closed')),
   created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS favorites (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  fav_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, fav_id)
+);
+CREATE TABLE IF NOT EXISTS visits (
+  visitor_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  visited_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  visited_at INTEGER NOT NULL,
+  PRIMARY KEY (visitor_id, visited_id)
+);
+CREATE INDEX IF NOT EXISTS visits_visited ON visits (visited_id, visited_at);
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS payments (
   id INTEGER PRIMARY KEY,
   user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -118,7 +143,15 @@ export function openDb(dataDir) {
   db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA);
   // Colonnes ajoutées après la première version du site.
-  for (const [table, column, type] of [['users', 'phone_verified_at', 'INTEGER'], ['swipes', 'question', 'TEXT']]) {
+  const added = [
+    ['users', 'phone_verified_at', 'INTEGER'], ['swipes', 'question', 'TEXT'],
+    ['users', 'height', 'INTEGER'], ['users', 'religion', 'TEXT'], ['users', 'children', 'TEXT'], ['users', 'education', 'TEXT'],
+    ['users', 'job', "TEXT NOT NULL DEFAULT ''"], ['users', 'languages', "TEXT NOT NULL DEFAULT ''"],
+    ['users', 'interests', "TEXT NOT NULL DEFAULT ''"], ['users', 'show_online', 'INTEGER NOT NULL DEFAULT 1'],
+    ['users', 'boost_until', 'INTEGER NOT NULL DEFAULT 0'], ['users', 'last_boost_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['swipes', 'super', 'INTEGER NOT NULL DEFAULT 0'], ['messages', 'image', 'TEXT'],
+  ];
+  for (const [table, column, type] of added) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }

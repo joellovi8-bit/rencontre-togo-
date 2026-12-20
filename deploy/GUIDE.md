@@ -4,10 +4,11 @@ Comptez une heure. À la fin, le site a une adresse publique, mais il faut un mo
 
 ## 1. Louer le serveur
 
-Sur [OVH, page VPS](https://www.ovhcloud.com/fr-sn/vps/), prenez **VPS-1** avec ces choix :
+Ouvrez le [configurateur VPS-1 d'OVH France](https://www.ovhcloud.com/fr/vps/configurator/?planCode=vps-2027-model1) : c'est le site en français qu'OVH propose aux clients du Togo. Faites ces choix :
 
-- **Système :** Ubuntu 24.04, sans application préinstallée.
-- **Lieu :** un centre en France, si vous avez le choix.
+- **Engagement :** aucun, pour pouvoir arrêter après l'essai.
+- **Lieu :** celui qui est proposé. En décembre 2026, VPS-1 existait seulement au Canada et à Singapour ; prenez le Canada.
+- **Image :** « Distribution uniquement », Ubuntu, **version 24.04** (une autre version est choisie au départ).
 - **Options payantes :** aucune n'est nécessaire.
 
 Avant de payer, regardez la durée d'engagement et le total dans le panier. OVH envoie ensuite un e-mail avec l'adresse IP du serveur (quatre nombres, par exemple `51.0.0.10`), son nom et un lien vers le mot de passe provisoire.

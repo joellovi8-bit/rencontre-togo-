@@ -71,6 +71,7 @@ DATA_DIR=/var/lib/rencontre-togo
 BACKUP_DIR=/var/backups/rencontre-togo
 TRUST_PROXY=1
 SITE_PASSWORD=$password
+PUSH_CONTACT=https://$DOMAIN
 REGLAGES
     )
   fi

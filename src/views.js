@@ -1,5 +1,5 @@
 import { html } from './html.js';
-import { CITIES, INTENTS, PLANS, QUESTIONS, REPORT_REASONS, config } from './config.js';
+import { CITIES, DETAILS, INTENTS, INTERESTS, LANGUAGES, PLANS, QUESTIONS, REPORT_REASONS, config } from './config.js';
 import { LOOKS, portrait } from './portraits.js';
 import { ageOf, yearsAgo } from './util.js';
 
@@ -25,8 +25,9 @@ export function layout({ title, user, path = '', unread = 0, notice, error, wide
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} · ${config.appName}</title>
 <meta name="description" content="Rencontres sérieuses entre célibataires au Togo et dans la diaspora.">
-<meta name="theme-color" content="#f3f7fb">
-<link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css">
+<meta name="theme-color" content="#f3f7fb"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Rencontre">
+<link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon-180.png"><link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
 </head><body>
 ${trial && html`<p class="trial">Version d’essai : les profils d’exemple sont fictifs, aucun SMS ni paiement n’est réel.</p>`}
@@ -157,48 +158,107 @@ const likedBy = (n) => (n === 1 ? '1 personne vous a aimé' : `${n} personnes vo
 
 const verified = (p) => p.phone_verified_at && html`<span class="verified"><svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="10" cy="10" r="10" fill="#1746ff"/><path d="M5.5 10.5L8.7 13.5L14.5 7" fill="none" stroke="#fff" stroke-width="2.2"/></svg>Numéro vérifié</span>`;
 
+/** « En ligne », « Actif aujourd’hui »… sauf si la personne le cache. */
+export function presence(p, now = Date.now()) {
+  if (!p.show_online || !p.last_seen) return null;
+  const ago = now - p.last_seen;
+  if (ago < 10 * 60e3) return 'En ligne';
+  if (ago < 864e5) return 'Actif aujourd’hui';
+  if (ago < 7 * 864e5) return 'Actif cette semaine';
+  return null;
+}
+const presenceTag = (p) => presence(p) && html`<span class="presence ${presence(p) === 'En ligne' ? 'on' : ''}">${presence(p)}</span>`;
+const split = (v) => (v ? v.split(',').filter(Boolean) : []);
+const label = (group, key) => DETAILS[group].options[key];
+const height = (cm) => cm && `${(cm / 100).toFixed(2).replace('.', ',')} m`;
+
+const facts = (p) => {
+  const items = [
+    height(p.height), p.job, p.education && label('education', p.education), p.religion && label('religion', p.religion),
+    p.children && label('children', p.children), split(p.languages).map((l) => LANGUAGES[l]).filter(Boolean).join(', '),
+  ].filter(Boolean);
+  const interests = split(p.interests).map((i) => INTERESTS[i]).filter(Boolean);
+  return html`${items.length > 0 && html`<ul class="facts">${items.map((i) => html`<li>${i}</li>`)}</ul>`}
+    ${interests.length > 0 && html`<ul class="chips">${interests.map((i) => html`<li>${i}</li>`)}</ul>`}`;
+};
+
+const star = (on) => html`<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4-4.7-4.4 6.4-.8z" fill="${on ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>`;
+
 /** Un profil complet. `hidden` contient les champs du formulaire ; sans lui, on ne peut pas aimer. */
-const fullProfile = ({ person, photos, answers, hidden, heading = 'h1', footer }) => {
+const fullProfile = ({ person, photos, answers, hidden, heading = 'h1', footer, superLikedMe, favorite, swipe }) => {
   const title = html`${person.name}, ${ageOf(person.birthdate)} ans`;
   const more = photos.slice(1);
   const picture = (p) => p && html`<img class="more" src="/photos/${p.id}" alt="Autre photo de ${person.name}" loading="lazy">`;
+  const favButton = html`<button class="fav ${favorite ? 'on' : ''}" formaction="/membres/${person.id}/favori" formnovalidate
+    aria-pressed="${favorite ? 'true' : 'false'}" title="${favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}">${star(favorite)}<span class="sr">Favori</span></button>`;
   const inner = html`
-  ${avatar(person, 'big')}
+  <div class="photo">${avatar(person, 'big')}<b class="stamp" aria-hidden="true"></b>
+    ${superLikedMe && html`<span class="superbadge">${star(true)} Vous a fait un super like</span>`}</div>
   <div class="read">
-    ${heading === 'h1' ? html`<h1>${title}</h1>` : html`<h2 class="name">${title}</h2>`}
-    <p class="meta">${person.city} · ${INTENTS[person.intent]} ${verified(person)}</p>
+    <div class="titlebar">${heading === 'h1' ? html`<h1>${title}</h1>` : html`<h2 class="name">${title}</h2>`}${favButton}</div>
+    <p class="meta">${person.city} · ${INTENTS[person.intent]} ${presenceTag(person)} ${verified(person)}</p>
     ${person.bio && html`<p class="bio">${person.bio}</p>`}
+    ${facts(person)}
     ${answers.map((a, i) => html`<section class="qa"><h3>${QUESTIONS[a.question]}</h3><p>${a.answer}</p>
       ${hidden && html`<button class="soft" name="question" value="${a.question}">J’aime cette réponse</button>`}</section>${picture(more[i])}`)}
     ${more.slice(answers.length).map(picture)}
     ${!person.bio && !answers.length && html`<p class="muted">${person.name} n’a pas encore répondu aux questions.</p>`}
   </div>
   ${footer}`;
-  return hidden ? html`<form method="post" action="/swipe" class="person">${hidden}${inner}</form>` : html`<article class="person">${inner}</article>`;
+  return html`<form method="post" action="/swipe" class="person ${swipe ? 'swipe' : ''}">${hidden || html`<input type="hidden" name="id" value="${person.id}">`}${inner}</form>`;
 };
 const swipeFields = (person, back) => html`<input type="hidden" name="id" value="${person.id}">${back && html`<input type="hidden" name="back" value="${back}">`}`;
-const swipeButtons = (person, note) => html`<div class="actions"><button class="btn ghost" name="kind" value="pass">Passer</button><button class="btn" name="kind" value="like">J’aime ${person.name}</button>${note}</div>`;
+const icon = {
+  pass: html`<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>`,
+  like: html`<svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 20.5C5.5 15.3 2.5 12.2 2.5 8.4a4.9 4.9 0 0 1 9.5-1.7 4.9 4.9 0 0 1 9.5 1.7c0 3.8-3 6.9-9.5 12.1z" fill="currentColor"/></svg>`,
+  back: html`<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M9 5L4 10l5 5M4.5 10H15a5 5 0 0 1 0 10h-3" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+};
+const swipeButtons = (person, { note, superLeft = 1, canRewind, premium } = {}) => html`<div class="actions four">
+  ${canRewind !== undefined ? html`<button class="round back" formaction="/swipe/retour" formnovalidate ${!canRewind && premium && html`disabled`} title="Revenir au profil précédent${premium ? '' : ' (Premium)'}">${icon.back}<span class="sr">Retour</span></button>` : html`<span></span>`}
+  <button class="btn ghost" name="kind" value="pass" aria-label="Passer" title="Passer">${icon.pass}<span class="wide-only">Passer</span></button>
+  <button class="round super" name="kind" value="super" title="Super like : ${superLeft} restant${superLeft > 1 ? 's' : ''}">${star(true)}<span class="sr">Super like</span></button>
+  <button class="btn" name="kind" value="like" aria-label="J’aime ${person.name}">${icon.like}<span>J’aime<span class="wide-only"> ${person.name}</span></span></button>${note}</div>`;
 
-export const discover = ({ person, photos, answers, filters, likers, likesLeft, premium }) => html`
+const selectFrom = (name, entries, selected, empty = 'Peu importe') => html`<select name="${name}"><option value="">${empty}</option>${options(entries, selected)}</select>`;
+
+export const discover = ({ person, photos, answers, filters, likers, likesLeft, superLeft, premium, superLikedMe, favorite, canRewind, boosted, visitors }) => html`
 <h1 class="sr">Découvrir</h1>
 <div class="tools">
-<details class="filters"><summary>${filters.city || 'Toutes les villes'}, ${filters.min} à ${filters.max} ans</summary>
+<details class="filters"><summary>${filters.city || 'Toutes les villes'}, ${filters.min} à ${filters.max} ans${filters.advanced > 0 && ` · ${filters.advanced} critère${filters.advanced > 1 ? 's' : ''} de plus`}</summary>
   <form method="get" action="/decouvrir">
     <label>Ville<select name="ville"><option value="">Toutes</option>${cityOptions(filters.city)}</select></label>
     <label>Âge minimum<input type="number" name="min" min="18" max="99" value="${filters.min}"></label>
     <label>Âge maximum<input type="number" name="max" min="18" max="99" value="${filters.max}"></label>
-    <button class="btn small">Appliquer</button>
+    <label>Recherche<select name="intention"><option value="">Peu importe</option>${options(Object.entries(INTENTS), filters.intent)}</select></label>
+    <label>Religion${selectFrom('religion', Object.entries(DETAILS.religion.options), filters.religion)}</label>
+    <label>Enfants${selectFrom('enfants', Object.entries(DETAILS.children.options), filters.children)}</label>
+    <label>Études${selectFrom('etudes', Object.entries(DETAILS.education.options), filters.education)}</label>
+    <label>Taille minimum (cm)<input type="number" name="taille" min="140" max="220" placeholder="Peu importe" value="${filters.height || ''}"></label>
+    <label>Centre d’intérêt${selectFrom('interet', Object.entries(INTERESTS), filters.interest)}</label>
+    <label class="check"><input type="checkbox" name="verifie" value="1" ${filters.verified && html`checked`}><span>Numéro vérifié</span></label>
+    <label class="check"><input type="checkbox" name="photo" value="1" ${filters.photo && html`checked`}><span>Avec photo</span></label>
+    <div class="go"><button class="btn small">Rechercher</button><a href="/decouvrir">Tout effacer</a></div>
   </form></details>
-${likers > 0 && html`<a class="strip" href="/likes">${likedBy(likers)}</a>`}</div>
+<nav class="shortcuts" aria-label="Raccourcis">
+  ${likers > 0 && html`<a class="strip" href="/likes">${likedBy(likers)}</a>`}
+  <a href="/visites">Visites${visitors > 0 && html` <b class="count">${visitors}</b>`}</a>
+  <a href="/favoris">Favoris</a>
+  ${boosted ? html`<span class="boost on">Boost actif</span>`
+    : html`<form method="post" action="/boost"><button class="boost" title="Votre profil en premier pendant 30 minutes${premium ? '' : ' (Premium)'}">Boost</button></form>`}
+</nav></div>
 ${person ? fullProfile({
-    person, photos, answers, heading: 'h2', hidden: swipeFields(person, filters.query),
-    footer: swipeButtons(person, !premium && html`<small>${likesLeft} j’aime gratuit${likesLeft > 1 ? 's' : ''} disponible${likesLeft > 1 ? 's' : ''}</small>`),
+    person, photos, answers, heading: 'h2', hidden: swipeFields(person, filters.query), superLikedMe, favorite, swipe: true,
+    footer: swipeButtons(person, {
+      superLeft, canRewind, premium,
+      note: html`<small>${!premium && html`${likesLeft} j’aime gratuit${likesLeft > 1 ? 's' : ''} · `}${superLeft} super like${superLeft > 1 ? 's' : ''} · Faites glisser la photo</small>`,
+    }),
   })
-    : html`<div class="empty"><h2>Plus personne pour le moment</h2><p>Élargissez vos filtres ou revenez demain.</p><a class="btn small" href="/decouvrir">Enlever les filtres</a></div>`}`;
+    : html`<div class="empty"><h2>Plus personne pour le moment</h2><p>Élargissez vos critères ou revenez demain.</p><a class="btn small" href="/decouvrir">Enlever les filtres</a>
+      ${canRewind && html`<form method="post" action="/swipe/retour"><button class="link">Revenir au dernier profil passé</button></form>`}</div>`}`;
 
-export const member = ({ person, photos, answers, match }) => html`
+export const member = ({ person, photos, answers, match, superLikedMe, favorite }) => html`
 ${fullProfile({
-    person, photos, answers, hidden: !match && swipeFields(person),
+    person, photos, answers, hidden: !match && swipeFields(person), superLikedMe, favorite,
     footer: match ? html`<div class="actions one"><a class="btn" href="/messages/${match.id}">Écrire à ${person.name}</a></div>` : swipeButtons(person),
   })}
 <details class="danger"><summary>Signaler ou bloquer ${person.name}</summary>
@@ -211,10 +271,34 @@ ${fullProfile({
     <button class="btn ghost small">Bloquer sans signaler</button></form>
 </details>`;
 
+export const matched = ({ match, person, me }) => html`
+<section class="its-a-match">
+  <div class="pair">${avatar(me, 'mid')}${avatar(person, 'mid')}</div>
+  <h1>C’est un match !</h1>
+  <p>${person.name} et vous vous plaisez. Le premier message est souvent le plus simple : parlez d’une de ses réponses.</p>
+  <a class="btn" href="/messages/${match.id}">Écrire à ${person.name}</a>
+  <a class="btn ghost" href="/decouvrir">Continuer à découvrir</a>
+</section>`;
+
+const peopleList = (people, extra) => html`<ul class="list">${people.map((p) => html`<li><a href="/membres/${p.id}">${avatar(p)}<span><b>${p.name}, ${ageOf(p.birthdate)} ans</b><small>${extra(p)}</small></span>${presence(p) === 'En ligne' && html`<span class="dot" title="En ligne"></span>`}</a></li>`)}</ul>`;
+
+export const favorites = ({ people }) => html`
+<h1>Mes favoris</h1>
+${people.length ? peopleList(people, (p) => p.city)
+    : html`<div class="empty"><p>Touchez l’étoile sur un profil pour le retrouver ici.</p><a class="btn small" href="/decouvrir">Découvrir des profils</a></div>`}`;
+
+const visits = (n) => (n === 1 ? '1 personne a regardé votre profil' : `${n} personnes ont regardé votre profil`);
+export const visitors = ({ people, premium, count }) => html`
+<h1>Visites de mon profil</h1>
+<p class="muted">Ces 30 derniers jours.</p>
+${count === 0 ? html`<div class="empty"><p>Personne pour le moment. Une photo et trois réponses attirent plus de visites.</p><a class="btn small" href="/profil">Compléter mon profil</a></div>`
+    : premium ? peopleList(people, (p) => `${p.city} · ${time(p.visited_at)}`)
+      : html`<div class="empty"><h2>${visits(count)}</h2><p>Avec Premium, voyez qui est venu et revenez vers ces personnes.</p><a class="btn" href="/premium">Voir les offres</a></div>`}`;
+
 export const likes = ({ people, premium, count }) => html`
 <h1>Ils vous ont aimé</h1>
 ${count === 0 ? html`<div class="empty"><p>Personne pour le moment. Une présentation complète et une photo aident beaucoup.</p><a class="btn small" href="/profil">Compléter mon profil</a></div>`
-    : premium ? html`<ul class="list">${people.map((p) => html`<li><a href="/membres/${p.id}">${avatar(p)}<span><b>${p.name}, ${ageOf(p.birthdate)} ans</b><small>${p.liked ? html`A aimé votre réponse à « ${QUESTIONS[p.liked]} »` : p.city}</small></span></a></li>`)}</ul>`
+    : premium ? html`<ul class="list">${people.map((p) => html`<li><a href="/membres/${p.id}">${avatar(p)}<span><b>${p.name}, ${ageOf(p.birthdate)} ans</b><small>${p.super ? 'Vous a fait un super like' : p.liked ? html`A aimé votre réponse à « ${QUESTIONS[p.liked]} »` : p.city}</small></span></a></li>`)}</ul>`
       : html`<div class="empty"><h2>${likedBy(count)}</h2><p>Avec Premium, voyez tout de suite de qui il s’agit. Sinon, vous les croiserez peut-être dans Découvrir.</p><a class="btn" href="/premium">Voir les offres</a></div>`}`;
 
 export const matches = ({ items }) => html`
@@ -223,23 +307,34 @@ ${items.length ? html`<ul class="list">${items.map((m) => html`<li><a href="/mes
   <span><b>${m.name}</b><small class="ellipsis">${m.last_body || 'Vous vous êtes plu. Écrivez le premier message.'}</small></span>${m.unread > 0 && html`<b class="count">${m.unread}</b>`}</a></li>`)}</ul>`
     : html`<div class="empty"><h2>Aucune conversation</h2><p>Quand deux personnes s’aiment, leur conversation s’ouvre ici.</p><a class="btn small" href="/decouvrir">Découvrir des profils</a></div>`}`;
 
-export const chat = ({ match, person, messages, liked, me }) => html`
+const bubble = (m, me, matchId) => html`<li class="${m.sender_id === me ? 'mine' : ''}" data-id="${m.id}">${m.image
+  ? html`<img class="sent" src="/messages/${matchId}/photos/${m.id}" alt="Photo envoyée" loading="lazy">` : html`<p>${m.body}</p>`}<time>${time(m.created_at)}</time></li>`;
+
+export const chat = ({ match, person, messages, liked, me, superLikedMe }) => {
+  const seen = messages.filter((m) => m.sender_id === me && m.read_at).at(-1)?.id ?? 0;
+  return html`
 <section class="chat">
-  <header><a href="/messages" aria-label="Retour aux messages">←</a><a class="who" href="/membres/${person.id}">${avatar(person)}<b>${person.name}</b></a></header>
-  <ol id="thread" data-match="${match.id}" data-last="${messages.at(-1)?.id ?? 0}" aria-live="polite">
+  <header><a href="/messages" aria-label="Retour aux messages">←</a><a class="who" href="/membres/${person.id}">${avatar(person)}<span><b>${person.name}</b>${presence(person) && html`<small>${presence(person)}</small>`}</span></a></header>
+  <ol id="thread" data-match="${match.id}" data-last="${messages.at(-1)?.id ?? 0}" data-seen="${seen}" aria-live="polite">
     ${messages.length === 0 && html`<li class="hint matched"><h1>Vous vous êtes plu !</h1></li>`}
+    ${superLikedMe && html`<li class="hint quote"><small>${person.name} vous a fait un super like</small></li>`}
     ${liked.map((l) => html`<li class="hint quote"><small>${l.from_id === me ? `Vous avez aimé la réponse de ${person.name}` : `${person.name} a aimé votre réponse`}</small><b>${QUESTIONS[l.question]}</b><span>${l.answer}</span></li>`)}
     ${messages.length === 0 && html`<li class="hint">N’envoyez jamais d’argent à une personne que vous n’avez pas rencontrée.</li>`}
-    ${messages.map((m) => html`<li class="${m.sender_id === me ? 'mine' : ''}"><p>${m.body}</p><time>${time(m.created_at)}</time></li>`)}
+    ${messages.map((m) => bubble(m, me, match.id))}
   </ol>
-  <form method="post" action="/messages/${match.id}"><label class="sr" for="body">Votre message</label>
+  <p id="seen" class="seen" ${!seen && html`hidden`}>Vu</p>
+  <form method="post" action="/messages/${match.id}" class="composer">
+    <label class="attach" title="Envoyer une photo"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M4 7h3l2-2.5h6L17 7h3v12H4z M12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg><span class="sr">Envoyer une photo</span><input type="file" id="chat-photo" accept="image/*" data-match="${match.id}"></label>
+    <label class="sr" for="body">Votre message</label>
     <input id="body" name="body" required maxlength="1000" autocomplete="off" placeholder="Votre message" autofocus><button class="btn">Envoyer</button></form>
+  <p id="chat-status" class="muted" role="status"></p>
 </section>`;
+};
 
 export const premium = ({ user, mode }) => html`
 <h1>Premium</h1>
 ${user.premium_until > Date.now() && html`<p class="flash">Votre abonnement est actif jusqu’au ${day(user.premium_until)}.</p>`}
-<ul class="perks"><li>J’aime illimités, au lieu de ${config.freeLikesPerDay} par jour</li><li>Voir qui vous a aimé</li></ul>
+<ul class="perks"><li>J’aime illimités, au lieu de ${config.freeLikesPerDay} par jour</li><li>Voir qui vous a aimé</li><li>Voir qui a regardé votre profil</li><li>${config.superLikesPerDay.premium} super likes par jour, au lieu de ${config.superLikesPerDay.free}</li><li>Revenir sur un profil passé par erreur</li><li>Un Boost par jour : votre profil en premier pendant ${config.boostMinutes} minutes</li></ul>
 <p>Les messages restent gratuits pour tout le monde. Pas de renouvellement automatique.</p>
 ${mode === 'off' && html`<p class="flash bad">Le paiement n’est pas encore ouvert.</p>`}
 <form method="post" action="/premium" class="plans">${Object.entries(PLANS).map(([id, p]) => html`
@@ -259,7 +354,19 @@ const missing = (user, photos, answers) => [
   !user.bio && 'une présentation',
 ].filter(Boolean);
 
-export const profile = ({ user, photos, answers }) => html`
+const checkboxes = (name, entries, selected) => html`<div class="ticks">${entries.map(([v, l]) => html`
+  <label class="tick"><input type="checkbox" name="${name}" value="${v}" ${selected.includes(v) && html`checked`}><span>${l}</span></label>`)}</div>`;
+
+const detailFields = (u) => html`
+  <div class="two">
+    <label>Taille (cm)<input type="number" name="height" min="140" max="220" inputmode="numeric" placeholder="170" value="${u.height}"></label>
+    <label>Métier<input name="job" maxlength="60" placeholder="Comptable, commerçante…" value="${u.job}"></label>
+  </div>
+  <div class="two">${Object.entries(DETAILS).map(([name, d]) => html`<label>${d.label}${selectFrom(name, Object.entries(d.options), u[name], 'Ne pas dire')}</label>`)}</div>
+  <fieldset class="block"><legend>Langues parlées</legend>${checkboxes('languages', Object.entries(LANGUAGES), split(u.languages))}</fieldset>
+  <fieldset class="block"><legend>Centres d’intérêt <small>(${config.maxInterests} au maximum)</small></legend>${checkboxes('interests', Object.entries(INTERESTS), split(u.interests))}</fieldset>`;
+
+export const profile = ({ user, photos, answers, pushKey }) => html`
 <h1>Mon profil</h1>
 ${user.role === 'member' && missing(user, photos, answers).length > 0 && html`<p class="flash">Pour un profil complet, ajoutez ${new Intl.ListFormat('fr').format(missing(user, photos, answers))}.</p>`}
 ${user.role === 'member' && html`
@@ -277,7 +384,17 @@ ${user.role === 'member' && html`
 <form method="post" action="/profil" class="card"><h2>Mes informations</h2>
   ${profileFields(user)}
   <label>Présentation<textarea name="bio" rows="4" maxlength="500" placeholder="Votre métier, ce que vous aimez, la personne que vous espérez rencontrer">${user.bio}</textarea></label>
-  <button class="btn">Enregistrer</button></form>`}
+  ${detailFields(user)}
+  <button class="btn">Enregistrer</button></form>
+<section class="card" id="appli"><h2>Application et notifications</h2>
+  <p>Recevez une alerte pour un nouveau match ou un nouveau message, même site fermé. Le texte des messages n’est jamais affiché.</p>
+  <p class="stack-row"><button class="btn small" id="notif" data-key="${pushKey}" hidden>Activer les notifications</button>
+    <button class="btn ghost small" id="install" hidden>Installer l’application</button></p>
+  <p class="muted" id="notif-status" role="status">Sur iPhone : touchez Partager, puis « Sur l’écran d’accueil », et ouvrez le site depuis cette icône pour activer les notifications.</p>
+</section>
+<form method="post" action="/profil/options" class="card"><h2>Confidentialité</h2>
+  <label class="check"><input type="checkbox" name="show_online" value="1" ${user.show_online && html`checked`}><span>Montrer aux autres quand je suis en ligne</span></label>
+  <button class="btn small">Enregistrer</button></form>`}
 <form method="post" action="/deconnexion" class="card"><h2>Compte</h2><p>${user.phone} · ${user.phone_verified_at ? 'numéro vérifié' : html`<a href="/verification">Vérifier mon numéro</a>`}</p><button class="btn ghost">Se déconnecter</button></form>
 ${user.role === 'member' && html`
 <details class="danger"><summary>Supprimer mon compte</summary>
@@ -309,8 +426,8 @@ export const safety = () => html`<article class="prose"><h1>Conseils de sécurit
 <h2>En cas de danger</h2><p>Bloquez la personne et contactez la police ou la gendarmerie.</p></article>`;
 
 export const privacy = () => html`<article class="prose"><h1>Vie privée</h1>
-<h2>Ce que voient les autres membres</h2><p>Votre prénom ou pseudo, votre âge, votre ville, votre intention, votre présentation, vos réponses, vos photos validées et le fait que votre numéro est vérifié. Votre numéro, votre date de naissance et le genre que vous souhaitez rencontrer ne sont pas affichés.</p>
-<h2>Ce que nous enregistrons</h2><p>Les informations de votre profil, vos j’aime, vos messages, vos signalements et vos paiements. Nous gardons la trace des codes envoyés par SMS pendant deux jours environ, pour éviter les abus. Votre mot de passe est enregistré sous une forme illisible. Les données de localisation contenues dans vos photos sont retirées à l’envoi.</p>
+<h2>Ce que voient les autres membres</h2><p>Votre prénom ou pseudo, votre âge, votre ville, votre intention, votre présentation, vos réponses, les détails que vous choisissez de remplir (taille, religion, études…), vos photos validées, le fait que votre numéro est vérifié et, si vous le laissez activé, quand vous avez été en ligne. Les membres Premium voient qui a regardé leur profil. Les photos envoyées dans une conversation ne sont visibles que par la personne concernée. Votre numéro, votre date de naissance et le genre que vous souhaitez rencontrer ne sont pas affichés.</p>
+<h2>Ce que nous enregistrons</h2><p>Les informations de votre profil, vos j’aime, vos messages, vos signalements et vos paiements. Nous gardons la trace des codes envoyés par SMS pendant deux jours environ, pour éviter les abus. Si vous activez les notifications, nous gardons l’adresse technique fournie par votre téléphone ; les notifications ne montrent jamais le texte de vos messages. Votre mot de passe est enregistré sous une forme illisible. Les données de localisation contenues dans vos photos sont retirées à l’envoi.</p>
 <h2>Qui y a accès</h2><p>L’équipe de modération voit les photos et les signalements. Nous n’utilisons aucun outil publicitaire ni de suivi.</p>
 <h2>Supprimer vos données</h2><p>Vous pouvez supprimer votre compte à tout moment depuis la page Profil. Votre profil, vos photos et vos messages sont alors effacés. Les paiements sont conservés sans lien avec vous. Nos copies de sauvegarde sont remplacées au fur et à mesure : vos données peuvent y rester deux à trois semaines.</p></article>`;
 

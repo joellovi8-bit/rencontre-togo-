@@ -26,6 +26,7 @@ Le guide pas à pas est dans [deploy/GUIDE.md](deploy/GUIDE.md) : un serveur Ubu
 | --- | --- |
 | `NODE_ENV=production` | Cookies sécurisés (HTTPS obligatoire), paiement de démonstration et SMS de test coupés |
 | `SITE_PASSWORD` | Essai privé : mot de passe exigé pour entrer, SMS et paiement simulés même en production |
+| `PUSH_CONTACT` | Adresse de contact jointe aux notifications (ex. `https://monsite.tg`), exigée par les services de notification. L’installateur la remplit |
 | `BACKUP_DIR` | Dossier des sauvegardes |
 | `PORT`, `DATA_DIR` | Port et dossier des données |
 | `SMS_PER_DAY` | Nombre maximum de SMS par jour pour tout le site (200 par défaut), pour limiter les frais |
