@@ -4,20 +4,39 @@ import { LOOKS, portrait } from './portraits.js';
 import { ageOf, yearsAgo } from './util.js';
 
 const money = (n) => `${n.toLocaleString('fr-FR')} F CFA`;
-const day = (t) => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Lome' });
-const time = (t) => new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lome' });
+export const day = (t) => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Africa/Lome' });
+export const time = (t) => new Date(t).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lome' });
 const options = (entries, selected) =>
   entries.map(([v, l]) => html`<option value="${v}" ${v === selected && html`selected`}>${l}</option>`);
 const cityOptions = (selected) => options(CITIES.map((c) => [c, c]), selected);
 const radios = (name, entries, selected) => entries.map(([v, l]) => html`
   <label class="choice"><input type="radio" name="${name}" value="${v}" required ${v === selected && html`checked`}><span>${l}</span></label>`);
 
-const avatar = (u, size = '') => html`
+export const avatar = (u, size = '') => html`
   <div class="avatar tone${u.id % 5} ${size}">${u.photo_id
     ? html`<img src="/photos/${u.photo_id}" alt="Photo de ${u.name}" loading="lazy">`
     : html`<span aria-hidden="true">${[...u.name][0].toUpperCase()}</span>`}</div>`;
 
-export function layout({ title, user, path = '', unread = 0, notice, error, wide, gate, trial }, body) {
+const adminIcon = (d) => html`<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const ADMIN_MENU = [
+  ['/admin', 'Accueil', 'M4 11l8-7 8 7v9h-5v-6H9v6H4z'],
+  ['/admin/membres', 'Membres', 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20c0-3.6 2.9-6 6.5-6s6.5 2.4 6.5 6M16 4.5a3.3 3.3 0 0 1 0 6.2M18 14.5c2.200.8 3.500 2.800 3.500 5.500'],
+  ['/admin/photos', 'Photos', 'M4 5h16v14H4zM4 16l5-5 4 4 2.500-2.500L20 17M15.500 9h.01', 'photos'],
+  ['/admin/signalements', 'Signalements', 'M5 21V4h12l-2.500 4L17 12H5', 'reports'],
+  ['/admin/paiements', 'Paiements', 'M3 6h18v12H3zM3 10h18M7 15h3'],
+  ['/admin/reglages', 'Réglages', 'M4 7h9M17 7h3M4 17h3M11 17h9M15 9.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5zM9 19.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z'],
+];
+/** Cadre de l'administration : menu à gauche, recherche en haut. */
+const adminShell = ({ path, admin, notice, error, trial }, body) => html`<body class="admin">
+${trial && html`<p class="trial">Version d’essai : aucun SMS ni paiement n’est réel.</p>`}
+<header class="a-top"><a class="brand" href="/admin">${config.appName}</a>
+  <form method="get" action="/admin/membres" role="search"><label class="sr" for="q">Rechercher un membre</label><input id="q" type="search" name="q" maxlength="60" placeholder="Rechercher un membre" value="${admin.q}"></form></header>
+<div class="a-body"><nav class="a-menu" aria-label="Administration">${ADMIN_MENU.map(([href, label, d, count]) => html`
+  <a href="${href}" ${(href === '/admin' ? path === href : path.startsWith(href)) && html`aria-current="page"`}>${adminIcon(d)}<span>${label}</span>${count && admin[count] > 0 && html`<b class="count">${admin[count]}</b>`}</a>`)}</nav>
+<main>${notice && html`<p class="flash" role="status">${notice}</p>`}${error && html`<p class="flash bad" role="alert">${error}</p>`}
+${body}</main></div></body>`;
+
+export function layout({ title, user, path = '', unread = 0, notice, error, wide, gate, trial, admin }, body) {
   const link = (href, label, badge) => html`
     <a href="${href}" ${path.startsWith(href) && html`aria-current="page"`}>${label}${badge > 0 && html` <b class="count">${badge}</b>`}</a>`;
   return `<!doctype html>${html`
@@ -28,8 +47,8 @@ export function layout({ title, user, path = '', unread = 0, notice, error, wide
 <meta name="theme-color" content="#f3f7fb"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="Rencontre">
 <link rel="icon" href="/icon.svg"><link rel="apple-touch-icon" href="/icon-180.png"><link rel="manifest" href="/manifest.webmanifest">
 <link rel="stylesheet" href="/style.css">
-<script src="/app.js" defer></script>
-</head><body>
+<script src="/app.js" defer></script>${admin && html`<link rel="stylesheet" href="/admin.css"><script src="/admin.js" defer></script>`}
+</head>${admin ? adminShell({ path, admin, notice, error, trial }, body) : html`<body>
 ${trial && html`<p class="trial">Version d’essai : les profils d’exemple sont fictifs, aucun SMS ni paiement n’est réel.</p>`}
 <header class="top"><a class="brand" href="/">${config.appName}</a>
 ${gate ? '' : user
@@ -45,7 +64,7 @@ ${notice && html`<p class="flash" role="status">${notice}</p>`}
 ${error && html`<p class="flash bad" role="alert">${error}</p>`}
 ${body}</main>
 <footer>${!gate && html`<a href="/securite">Conseils de sécurité</a><a href="/confidentialite">Vie privée</a>`}<span>Réservé aux plus de 18 ans</span></footer>
-</body></html>`}`;
+</body>`}</html>`}`;
 }
 
 const teaser = (look, name, question, answer) => html`
@@ -172,7 +191,7 @@ const split = (v) => (v ? v.split(',').filter(Boolean) : []);
 const label = (group, key) => DETAILS[group].options[key];
 const height = (cm) => cm && `${(cm / 100).toFixed(2).replace('.', ',')} m`;
 
-const facts = (p) => {
+export const facts = (p) => {
   const items = [
     height(p.height), p.job, p.education && label('education', p.education), p.religion && label('religion', p.religion),
     p.children && label('children', p.children), split(p.languages).map((l) => LANGUAGES[l]).filter(Boolean).join(', '),
@@ -308,7 +327,15 @@ ${items.length ? html`<ul class="list">${items.map((m) => html`<li><a href="/mes
     : html`<div class="empty"><h2>Aucune conversation</h2><p>Quand deux personnes s’aiment, leur conversation s’ouvre ici.</p><a class="btn small" href="/decouvrir">Découvrir des profils</a></div>`}`;
 
 const bubble = (m, me, matchId) => html`<li class="${m.sender_id === me ? 'mine' : ''}" data-id="${m.id}">${m.image
-  ? html`<img class="sent" src="/messages/${matchId}/photos/${m.id}" alt="Photo envoyée" loading="lazy">` : html`<p>${m.body}</p>`}<time>${time(m.created_at)}</time></li>`;
+  ? html`<img class="sent" src="/messages/${matchId}/photos/${m.id}" alt="Photo envoyée" loading="lazy">` : html`<p>${m.body}</p>`}<time>${time(m.created_at)}</time>${m.sender_id !== me && html`<a class="flag" href="/messages/${matchId}/signaler/${m.id}">Signaler</a>`}</li>`;
+
+export const reportMessage = ({ match, person, message }) => html`
+<form method="post" action="/messages/${match.id}/signaler/${message.id}" class="card"><h1>Signaler ce message</h1>
+  <p class="flash">${message.image ? html`<img class="reported" src="/messages/${match.id}/photos/${message.id}" alt="Photo reçue">` : message.body}</p>
+  <p>Notre équipe verra ce message, pas le reste de la conversation. ${person.name} sera bloqué et ne saura pas que vous avez signalé.</p>
+  <label>Raison<select name="reason" required><option value="">Choisir…</option>${options(Object.entries(REPORT_REASONS))}</select></label>
+  <label>Détails (facultatif)<textarea name="details" maxlength="1000" rows="3"></textarea></label>
+  <button class="btn">Signaler et bloquer</button><a href="/messages/${match.id}">Annuler</a></form>`;
 
 export const chat = ({ match, person, messages, liked, me, superLikedMe }) => {
   const seen = messages.filter((m) => m.sender_id === me && m.read_at).at(-1)?.id ?? 0;
@@ -403,22 +430,6 @@ ${user.role === 'member' && html`
     <label>Mot de passe<input type="password" name="password" required autocomplete="current-password"></label>
     <button class="btn ghost small">Supprimer définitivement</button></form></details>`}`;
 
-const statusForm = (u) => html`<form method="post" action="/admin/membres/${u.id}/statut">
-  ${u.status === 'active'
-    ? html`<button class="btn ghost small" name="status" value="suspended">Suspendre</button>`
-    : html`<button class="btn small" name="status" value="active">Réactiver</button>`}</form>`;
-
-export const admin = ({ stats, photos, reports, members }) => html`
-<h1>Administration</h1>
-<dl class="stats">${stats.map(([label, value]) => html`<div><dt>${label}</dt><dd>${value}</dd></div>`)}</dl>
-<section><h2>Photos à vérifier</h2>
-${photos.length ? html`<div class="photos">${photos.map((p) => html`<figure><img src="/photos/${p.id}" alt="Photo de ${p.name}"><figcaption>${p.name}</figcaption>
-  <form method="post" action="/admin/photos/${p.id}"><button class="btn small" name="action" value="approve">Valider</button><button class="btn ghost small" name="action" value="reject">Refuser</button></form></figure>`)}</div>` : html`<p class="muted">Aucune photo en attente.</p>`}</section>
-<section><h2>Signalements</h2>
-${reports.length ? html`<ul class="rows">${reports.map((r) => html`<li><div><b>${r.name}</b> : ${REPORT_REASONS[r.reason]}<small>${r.details}</small><small>${time(r.created_at)}</small></div>
-  ${statusForm({ id: r.reported_id, status: r.user_status })}<form method="post" action="/admin/signalements/${r.id}"><button class="btn small">Classer</button></form></li>`)}</ul>` : html`<p class="muted">Aucun signalement ouvert.</p>`}</section>
-<section><h2>Derniers inscrits</h2><ul class="rows">${members.map((m) => html`<li><div><b>${m.name}</b>, ${ageOf(m.birthdate)} ans, ${m.city}<small>Inscrit le ${day(m.created_at)}</small></div>${statusForm(m)}</li>`)}</ul></section>`;
-
 export const safety = () => html`<article class="prose"><h1>Conseils de sécurité</h1>
 <h2>N’envoyez jamais d’argent</h2><p>Ni transfert Mobile Money, ni recharge, ni « frais de dossier ». Une personne qui en demande avant de vous rencontrer est presque toujours un escroc. Signalez-la depuis son profil.</p>
 <h2>Premier rendez-vous</h2><p>Choisissez un lieu public et fréquenté, en journée. Dites à un proche où vous allez et avec qui, et gardez votre propre moyen de transport.</p>
@@ -428,7 +439,7 @@ export const safety = () => html`<article class="prose"><h1>Conseils de sécurit
 export const privacy = () => html`<article class="prose"><h1>Vie privée</h1>
 <h2>Ce que voient les autres membres</h2><p>Votre prénom ou pseudo, votre âge, votre ville, votre intention, votre présentation, vos réponses, les détails que vous choisissez de remplir (taille, religion, études…), vos photos validées, le fait que votre numéro est vérifié et, si vous le laissez activé, quand vous avez été en ligne. Les membres Premium voient qui a regardé leur profil. Les photos envoyées dans une conversation ne sont visibles que par la personne concernée. Votre numéro, votre date de naissance et le genre que vous souhaitez rencontrer ne sont pas affichés.</p>
 <h2>Ce que nous enregistrons</h2><p>Les informations de votre profil, vos j’aime, vos messages, vos signalements et vos paiements. Nous gardons la trace des codes envoyés par SMS pendant deux jours environ, pour éviter les abus. Si vous activez les notifications, nous gardons l’adresse technique fournie par votre téléphone ; les notifications ne montrent jamais le texte de vos messages. Votre mot de passe est enregistré sous une forme illisible. Les données de localisation contenues dans vos photos sont retirées à l’envoi.</p>
-<h2>Qui y a accès</h2><p>L’équipe de modération voit les photos et les signalements. Nous n’utilisons aucun outil publicitaire ni de suivi.</p>
+<h2>Qui y a accès</h2><p>L’équipe de modération voit les profils, les photos de profil, les signalements et le message ou la photo que quelqu’un signale. Elle ne peut pas lire le reste de vos conversations. Nous n’utilisons aucun outil publicitaire ni de suivi.</p>
 <h2>Supprimer vos données</h2><p>Vous pouvez supprimer votre compte à tout moment depuis la page Profil. Votre profil, vos photos et vos messages sont alors effacés. Les paiements sont conservés sans lien avec vous. Nos copies de sauvegarde sont remplacées au fur et à mesure : vos données peuvent y rester deux à trois semaines.</p></article>`;
 
 export const message = (title, text) => html`<div class="empty"><h1>${title}</h1><p>${text}</p><a class="btn small" href="/">Retour à l’accueil</a></div>`;

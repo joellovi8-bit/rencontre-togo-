@@ -165,13 +165,11 @@ summary{cursor:pointer;padding:.45rem 0;font-weight:500;color:var(--muted)}
 .empty h1,.empty h2{font-size:2.2rem}
 
 /* Listes */
-.list,.rows,.perks{list-style:none;padding:0;margin:0 0 1.2rem}
+.list,.perks{list-style:none;padding:0;margin:0 0 1.2rem}
 .list a{display:flex;align-items:center;gap:1rem;padding:.9rem 0;border-bottom:1px solid var(--line);color:inherit;text-decoration:none}
 .list a>span{flex:1;min-width:0}
 .list a>span b{font-size:1.2rem}
 .ellipsis{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rows li{display:flex;flex-wrap:wrap;align-items:center;gap:.6rem;padding:.8rem 0;border-bottom:1px solid var(--line)}
-.rows div{flex:1;min-width:13rem;overflow-wrap:anywhere}
 .perks li{padding:.8rem 0;border-bottom:1px solid var(--line);font-size:1.3rem;font-weight:500;letter-spacing:-.02em}
 .plans{display:grid;gap:.7rem}
 .plans button{display:flex;justify-content:space-between;align-items:center;font:inherit;font-size:1.15rem;color:inherit;background:#fff;border:2px solid var(--line);border-radius:var(--r);padding:1.2rem}
@@ -205,6 +203,8 @@ summary{cursor:pointer;padding:.45rem 0;font-weight:500;color:var(--muted)}
 #chat-status{margin:.4rem 0 0;font-size:.9rem}
 #chat-status:empty{display:none}
 .chat form .btn{flex:none}
+#thread .flag{font-size:.85rem;color:var(--muted);margin-left:.7rem}
+.reported{display:block;max-width:14rem;width:100%;border-radius:var(--r)}
 
 /* Photos et administration */
 .photos{display:grid;grid-template-columns:repeat(auto-fill,minmax(8.5rem,1fr));gap:.8rem;margin-bottom:1rem}
@@ -215,10 +215,6 @@ summary{cursor:pointer;padding:.45rem 0;font-weight:500;color:var(--muted)}
 .file{position:relative;margin-bottom:.6rem}
 .file input{position:absolute;inset:0;opacity:0;cursor:pointer}
 .file:focus-within{outline:3px solid #ff8a3c;outline-offset:2px}
-.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:1.2rem;margin:0 0 2.5rem}
-.stats div{border-top:3px solid var(--ink);padding-top:.6rem}
-.stats dt{color:var(--muted)}
-.stats dd{margin:0;font-size:2.4rem;font-weight:700;letter-spacing:-.04em;line-height:1.1}
 section{margin-bottom:1.5rem}
 .prose h2{margin-top:1.8rem}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:1.1rem}

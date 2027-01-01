@@ -26,6 +26,15 @@
         "process.env.SITE_PASSWORD='essai-local-demo';process.env.PORT='3003';process.env.DATA_DIR='data/essai';import('./server.js')"
       ],
       "port": 3003
+    },
+    {
+      "name": "demo-admin",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [
+        "-e",
+        "process.env.PORT='3004';process.env.DATA_DIR='data/demo-admin';import('./server.js')"
+      ],
+      "port": 3004
     }
   ]
 }

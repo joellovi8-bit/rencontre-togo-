@@ -11,6 +11,7 @@ import { checkCode, sendCode } from './codes.js';
 import { smsSender } from './sms.js';
 import { confirmPayment, createPayment } from './payments.js';
 import { pushSender, validEndpoint } from './push.js';
+import { notifyAdmins, registerAdmin } from './admin.js';
 
 const PUBLIC = fileURLToPath(new URL('../public', import.meta.url));
 const NOTICES = {
@@ -496,6 +497,7 @@ export function createApp(db, config, sendSms = smsSender(config), push = pushSe
     const premium = isPremium(req.user);
     page(req, res, 'Visites de mon profil', views.visitors({ count: people.length, people: premium ? people : [], premium }));
   });
+  const sendImage = (res, file) => res.set('Cache-Control', 'private, max-age=3600').type('jpeg').sendFile(file, { root: uploads, cacheControl: false });
   const block = (me, other) => db.run('INSERT OR IGNORE INTO blocks VALUES (?, ?, ?)', me, other, Date.now());
   app.post('/membres/:id/bloquer', member, (req, res) => {
     const person = visibleMember(req.user, id(req.params.id));
@@ -507,13 +509,17 @@ export function createApp(db, config, sendSms = smsSender(config), push = pushSe
     const person = visibleMember(req.user, id(req.params.id));
     const reason = field(req, 'reason');
     if (!person || !Object.hasOwn(REPORT_REASONS, reason)) return notFound(req, res);
-    db.tx(() => {
-      db.run('INSERT INTO reports (reporter_id, reported_id, reason, details, created_at) VALUES (?, ?, ?, ?, ?)',
-        req.user.id, person.id, reason, field(req, 'details', 1000), Date.now());
-      block(req.user.id, person.id);
-    });
+    report(req, person.id, reason);
     res.redirect(303, '/decouvrir?info=signale');
   });
+  function report(req, reportedId, reason, messageId = null) {
+    db.tx(() => {
+      db.run('INSERT INTO reports (reporter_id, reported_id, reason, details, created_at, message_id) VALUES (?, ?, ?, ?, ?, ?)',
+        req.user.id, reportedId, reason, field(req, 'details', 1000), Date.now(), messageId);
+      block(req.user.id, reportedId);
+    });
+    notifyAdmins(db, push, { title: 'Nouveau signalement', body: 'Un membre a signalé quelqu’un.', url: '/admin/signalements', tag: 'signalement' });
+  }
 
   // ---------- Messages ----------
   app.get('/messages', member, (req, res) => {
@@ -578,12 +584,31 @@ export function createApp(db, config, sendSms = smsSender(config), push = pushSe
     const c = conversation(req.user, id(req.params.id));
     const m = c && db.get('SELECT image FROM messages WHERE id = ? AND match_id = ? AND image IS NOT NULL', id(req.params.mid), c.match.id);
     if (!m) return res.status(404).end();
-    res.set('Cache-Control', 'private, max-age=3600').type('jpeg').sendFile(m.image, { root: uploads, cacheControl: false });
+    sendImage(res, m.image);
+  });
+
+  // Signaler un message précis, reçu dans sa propre conversation.
+  const received = (req) => {
+    const c = conversation(req.user, id(req.params.id));
+    const message = c && db.get('SELECT * FROM messages WHERE id = ? AND match_id = ? AND sender_id = ?', id(req.params.mid), c.match.id, c.person.id);
+    return message ? { ...c, message } : null;
+  };
+  app.get('/messages/:id/signaler/:mid', member, (req, res) => {
+    const c = received(req);
+    if (!c) return notFound(req, res);
+    page(req, res, 'Signaler un message', views.reportMessage(c));
+  });
+  app.post('/messages/:id/signaler/:mid', member, (req, res) => {
+    const c = received(req);
+    const reason = field(req, 'reason');
+    if (!c || !Object.hasOwn(REPORT_REASONS, reason)) return notFound(req, res);
+    report(req, c.person.id, reason, c.message.id);
+    res.redirect(303, '/decouvrir?info=signale');
   });
 
   // ---------- Notifications ----------
   const json = express.json({ limit: '4kb' });
-  app.post('/notifications', member, json, (req, res) => {
+  app.post('/notifications', signedIn, json, (req, res) => {
     const s = req.body ?? {};
     const [endpoint, p256dh, auth] = [s.endpoint, s.keys?.p256dh, s.keys?.auth].map((v) => (typeof v === 'string' ? v : ''));
     if (!validEndpoint(endpoint) || !/^[\w-]{20,200}$/.test(p256dh) || !/^[\w-]{8,60}$/.test(auth)) {
@@ -594,7 +619,7 @@ export function createApp(db, config, sendSms = smsSender(config), push = pushSe
     req.user.id, endpoint, p256dh, auth, Date.now());
     res.json({ ok: true });
   });
-  app.post('/notifications/retirer', member, json, (req, res) => {
+  app.post('/notifications/retirer', signedIn, json, (req, res) => {
     db.run('DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?', req.user.id, String(req.body?.endpoint ?? ''));
     res.json({ ok: true });
   });
@@ -605,7 +630,7 @@ export function createApp(db, config, sendSms = smsSender(config), push = pushSe
     if (error) res.status(400);
     page(req, res, 'Mon profil', views.profile({ user, answers, photos: myPhotos(req.user.id), pushKey: push.publicKey }), { error });
   };
-  app.get('/profil', signedIn, (req, res) => showProfile(req, res));
+  app.get('/profil', member, (req, res) => showProfile(req, res));
   app.post('/profil/reponses', member, (req, res) => {
     const answers = Array.from({ length: config.maxAnswers }, (_, i) => (
       { question: field(req, `question${i}`), answer: field(req, `answer${i}`, 160) })).filter((a) => a.answer);
@@ -654,6 +679,7 @@ export function createApp(db, config, sendSms = smsSender(config), push = pushSe
     const filename = `${randomBytes(16).toString('hex')}.jpg`;
     fs.writeFileSync(path.join(uploads, filename), jpeg);
     db.run('INSERT INTO photos (user_id, filename, created_at) VALUES (?, ?, ?)', req.user.id, filename, Date.now());
+    notifyAdmins(db, push, { title: 'Photo à vérifier', body: 'Une nouvelle photo attend votre décision.', url: '/admin/photos', tag: 'photo' });
     res.json({ ok: true });
   });
   app.get('/photos/:id', signedIn, (req, res) => {
@@ -661,7 +687,7 @@ export function createApp(db, config, sendSms = smsSender(config), push = pushSe
     const allowed = photo && (photo.user_id === req.user.id || req.user.role === 'admin'
       || (photo.status === 'approved' && visibleMember(req.user, photo.user_id)));
     if (!allowed) return res.status(404).end();
-    res.set('Cache-Control', 'private, max-age=3600').type('jpeg').sendFile(photo.filename, { root: uploads, cacheControl: false });
+    sendImage(res, photo.filename);
   });
   function deletePhoto(photo) {
     db.run('DELETE FROM photos WHERE id = ?', photo.id);
@@ -695,43 +721,7 @@ export function createApp(db, config, sendSms = smsSender(config), push = pushSe
   });
 
   // ---------- Administration ----------
-  app.get('/admin', admin, (req, res) => {
-    const n = (sql, ...args) => db.get(sql, ...args).n;
-    const now = Date.now();
-    const stats = [
-      ['Membres', n("SELECT COUNT(*) n FROM users WHERE role = 'member'")],
-      ['Actifs sur 7 jours', n("SELECT COUNT(*) n FROM users WHERE role = 'member' AND last_seen > ?", now - 7 * 864e5)],
-      ['Abonnés Premium', n('SELECT COUNT(*) n FROM users WHERE premium_until > ?', now)],
-      ['Rencontres', n('SELECT COUNT(*) n FROM matches')],
-      ['Encaissé sur 30 jours', `${n("SELECT COALESCE(SUM(amount), 0) n FROM payments WHERE status = 'paid' AND provider != 'demo' AND paid_at > ?", now - 30 * 864e5).toLocaleString('fr-FR')} F`],
-    ];
-    page(req, res, 'Administration', views.admin({
-      stats,
-      photos: db.all("SELECT p.id, u.name FROM photos p JOIN users u ON u.id = p.user_id WHERE p.status = 'pending' ORDER BY p.id LIMIT 30"),
-      reports: db.all("SELECT r.*, u.name, u.status AS user_status FROM reports r JOIN users u ON u.id = r.reported_id WHERE r.status = 'open' ORDER BY r.id LIMIT 50"),
-      members: db.all("SELECT * FROM users WHERE role = 'member' ORDER BY id DESC LIMIT 30"),
-    }), { wide: true });
-  });
-  app.post('/admin/photos/:id', admin, (req, res) => {
-    const photo = db.get("SELECT * FROM photos WHERE id = ? AND status = 'pending'", id(req.params.id));
-    const action = field(req, 'action');
-    if (photo && action === 'approve') db.run("UPDATE photos SET status = 'approved' WHERE id = ?", photo.id);
-    if (photo && action === 'reject') deletePhoto(photo);
-    res.redirect(303, '/admin');
-  });
-  app.post('/admin/signalements/:id', admin, (req, res) => {
-    db.run("UPDATE reports SET status = 'closed' WHERE id = ?", id(req.params.id));
-    res.redirect(303, '/admin');
-  });
-  app.post('/admin/membres/:id/statut', admin, (req, res) => {
-    const status = field(req, 'status');
-    if (['active', 'suspended'].includes(status)) {
-      const userId = id(req.params.id);
-      db.run("UPDATE users SET status = ? WHERE id = ? AND role = 'member'", status, userId);
-      if (status === 'suspended') db.run("DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE id = ? AND role = 'member')", userId);
-    }
-    res.redirect(303, '/admin');
-  });
+  registerAdmin(app, { db, admin, page, notFound, id, field, deletePhoto, push, sendImage });
 
   app.use(notFound);
   app.use((err, req, res, next) => {

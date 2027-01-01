@@ -150,6 +150,7 @@ export function openDb(dataDir) {
     ['users', 'interests', "TEXT NOT NULL DEFAULT ''"], ['users', 'show_online', 'INTEGER NOT NULL DEFAULT 1'],
     ['users', 'boost_until', 'INTEGER NOT NULL DEFAULT 0'], ['users', 'last_boost_at', 'INTEGER NOT NULL DEFAULT 0'],
     ['swipes', 'super', 'INTEGER NOT NULL DEFAULT 0'], ['messages', 'image', 'TEXT'],
+    ['reports', 'message_id', 'INTEGER REFERENCES messages(id) ON DELETE SET NULL'],
   ];
   for (const [table, column, type] of added) {
     if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === column)) {

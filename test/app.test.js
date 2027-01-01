@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createApp } from '../src/app.js';
+import { series } from '../src/admin.js';
 import { config } from '../src/config.js';
 import { sendCode } from '../src/codes.js';
 import { smsSender } from '../src/sms.js';
@@ -30,7 +31,7 @@ const fakePush = { publicKey: 'cle-test', send: (userId, message) => pushed.push
 before(async () => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rt-'));
   db = openDb(dir);
-  server = createApp(db, { ...config, dataDir: dir, paymentMode: 'demo', freeLikesPerDay: 2 }, fakeSms, fakePush).listen(0);
+  server = createApp(db, { ...config, dataDir: dir, paymentMode: 'demo', freeLikesPerDay: 2, trustProxy: true }, fakeSms, fakePush).listen(0);
   await new Promise((r) => server.once('listening', r));
   base = `http://localhost:${server.address().port}`;
 });
@@ -50,7 +51,8 @@ const call = (cookie, url, form, headers = {}) => fetch(base + url, {
 const form = (over) => ({ name: 'Test', city: 'Lomé', intent: 'serieux', gender: 'homme', seeking: 'femme', birthdate: '1995-05-05', phone: String(nextPhone++), password: 'motdepasse1', accept: '1', ...over });
 async function join(over, verified = true) {
   const data = form(over);
-  const res = await call('', '/inscription', data);
+  // Une adresse différente par inscription : sinon la limite par adresse arrête les tests.
+  const res = await call('', '/inscription', data, { 'x-forwarded-for': `10.0.${nextPhone % 200}.${Math.floor(nextPhone / 200) % 200}` });
   assert.equal(res.status, 303);
   const cookie = res.headers.get('set-cookie').split(';')[0];
   if (verified) db.run('UPDATE users SET phone_verified_at = 1 WHERE phone = ?', `+228${data.phone}`);
@@ -543,4 +545,93 @@ test('application installable : manifeste, icônes et service worker', async () 
   const sw = await call('', '/sw.js');
   assert.equal(sw.headers.get('cache-control'), 'no-cache');
   assert.ok((await page('', '/')).includes('rel="manifest"'));
+});
+
+// ---------- Tableau de bord de l'administration ----------
+async function boss() {
+  const b = await join();
+  db.run("UPDATE users SET role = 'admin' WHERE id = ?", b.id);
+  return b;
+}
+
+test('administration : chaque page s’ouvre pour l’équipe, et reste introuvable pour les membres', async () => {
+  const [b, me] = [await boss(), await join()];
+  for (const url of ['/admin', '/admin?jours=7&mesure=ventes', '/admin?jours=toString&mesure=constructor', '/admin/membres', `/admin/membres/${me.id}`, '/admin/photos', '/admin/signalements', '/admin/signalements?etat=classes', '/admin/paiements', '/admin/reglages']) {
+    assert.equal((await call(b.cookie, url)).status, 200, url);
+    assert.equal((await call(me.cookie, url)).status, 404, url);
+  }
+  assert.equal((await call(b.cookie, `/admin/membres/${b.id}`)).status, 404);
+  assert.ok(!(await page(b.cookie, `/admin/membres/${me.id}`)).includes('scrypt'));
+});
+
+test('administration : courbes jour par jour et comparaison avec la période d’avant', () => {
+  const at = (d) => Date.UTC(2031, 0, d, 12);
+  const other = openDb(fs.mkdtempSync(path.join(dir, 'courbe-')));
+  const pay = (ref, t, provider = 'operateur') => other.run("INSERT INTO payments (reference, plan, amount, provider, status, created_at, paid_at) VALUES (?, 'mois', 1500, ?, 'paid', ?, ?)", ref, provider, t, t);
+  pay('a', at(20)); pay('b', at(20)); pay('c', at(14)); pay('d', at(13)); pay('e', at(20), 'demo'); pay('f', at(6));
+  const s = series(other, 'ventes', 7, at(20));
+  other.close();
+  assert.deepEqual(s.points.map((p) => p.n), [1500, 0, 0, 0, 0, 0, 3000]);
+  assert.equal(s.total, 4500);
+  assert.equal(s.previous, 1500); // le 13, mais pas le 6
+});
+
+test('administration : recherche par nom, ville ou numéro, sans se tromper avec % ou une apostrophe', async () => {
+  const b = await boss();
+  const her = await join({ ...woman, name: 'Zénabou', city: 'Dapaong' });
+  const found = async (q) => (await page(b.cookie, `/admin/membres?q=${encodeURIComponent(q)}`)).includes(`/admin/membres/${her.id}"`);
+  assert.equal(await found('nabou'), true);
+  assert.equal(await found('dapaong'), true);
+  assert.equal(await found(`${her.phone.slice(0, 4)} ${her.phone.slice(4)}`), true);
+  assert.equal(await found('%'), false);
+  assert.equal(await found("' OR 1=1 --"), false);
+  db.run('UPDATE users SET phone_verified_at = NULL WHERE id = ?', her.id);
+  assert.ok((await page(b.cookie, '/admin/membres?filtre=verifier&q=nabou')).includes('Zénabou'));
+  assert.ok(!(await page(b.cookie, '/admin/membres?filtre=premium&q=nabou')).includes('Zénabou'));
+});
+
+test('signaler un message : l’équipe est alertée et ne voit que ce message', async () => {
+  const b = await boss();
+  const { a, b: her, chat } = await pair();
+  await call(a.cookie, chat, { body: 'Un secret entre nous' });
+  await call(a.cookie, chat, { body: 'Envoie-moi 20 000 F' });
+  await call(her.cookie, chat, { body: 'Ma réponse' });
+  const idOf = (body) => db.get('SELECT id FROM messages WHERE body = ? ORDER BY id DESC', body).id;
+  const bad = idOf('Envoie-moi 20 000 F');
+  const url = `${chat}/signaler/${bad}`;
+  assert.equal((await call(her.cookie, `${chat}/signaler/${idOf('Ma réponse')}`)).status, 404);
+  assert.equal((await call((await join()).cookie, url)).status, 404);
+  assert.ok((await page(her.cookie, url)).includes('Envoie-moi 20 000 F'));
+  assert.equal((await call(her.cookie, url, { reason: 'argent' })).status, 303);
+  assert.ok(pushed.some((p) => p.userId === b.id && p.title === 'Nouveau signalement'));
+  const text = await page(b.cookie, '/admin/signalements');
+  assert.ok(text.includes('Envoie-moi 20 000 F') && !text.includes('Un secret entre nous'));
+  assert.equal((await call(a.cookie, chat)).status, 404);
+});
+
+test('photo signalée visible par l’équipe seulement, puis effacée avec le compte', async () => {
+  const b = await boss();
+  const { a, b: her, chat } = await pair();
+  await call(a.cookie, `${chat}/photos`, jpeg, { 'content-type': 'image/jpeg' });
+  const mid = db.get('SELECT id FROM messages WHERE sender_id = ?', a.id).id;
+  await call(her.cookie, `${chat}/signaler/${mid}`, { reason: 'photo' });
+  const url = `/admin/signalements/${db.get('SELECT id FROM reports WHERE message_id = ?', mid).id}/photo`;
+  assert.equal((await call(b.cookie, url)).status, 200);
+  assert.equal((await call(her.cookie, url)).status, 404);
+  await call(a.cookie, '/profil/supprimer', { password: 'motdepasse1' });
+  assert.equal((await call(b.cookie, url)).status, 404);
+});
+
+test('administration : alerte photo, retrait d’une photo visible, retour limité à l’administration', async () => {
+  const [b, me] = [await boss(), await join()];
+  await call(me.cookie, '/photos', jpeg, { 'content-type': 'image/jpeg' });
+  assert.ok(pushed.some((p) => p.userId === b.id && p.url === '/admin/photos'));
+  const photo = db.get('SELECT * FROM photos WHERE user_id = ?', me.id);
+  const act = (action, retour) => call(b.cookie, `/admin/photos/${photo.id}`, { action, retour });
+  assert.equal((await act('remove', '//pirate.example')).headers.get('location'), '/admin/photos');
+  assert.ok(db.get('SELECT 1 FROM photos WHERE id = ?', photo.id)); // pas encore validée : rien à retirer
+  assert.equal((await act('approve', `/admin/membres/${me.id}`)).headers.get('location'), `/admin/membres/${me.id}`);
+  await act('remove', '/admin.pirate.example');
+  assert.ok(!db.get('SELECT 1 FROM photos WHERE id = ?', photo.id));
+  assert.ok(!fs.existsSync(path.join(dir, 'uploads', photo.filename)));
 });

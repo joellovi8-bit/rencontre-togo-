@@ -130,6 +130,13 @@ if (thread) {
           const t = document.createElement('time');
           t.textContent = time(m.at);
           li.append(t);
+          if (!m.mine) {
+            const flag = document.createElement('a');
+            flag.className = 'flag';
+            flag.href = `/messages/${thread.dataset.match}/signaler/${m.id}`;
+            flag.textContent = 'Signaler';
+            li.append(flag);
+          }
           thread.append(li);
           thread.scrollTop = thread.scrollHeight;
         }
